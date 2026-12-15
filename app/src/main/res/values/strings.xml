@@ -1,0 +1,79 @@
+<resources>
+    <string name="app_name">OmniPrint</string>
+    <string name="print_service_label">OmniPrint Universal Service</string>
+
+    <!-- Navigation -->
+    <string name="nav_printers">Printers</string>
+    <string name="nav_studio">Print Studio</string>
+    <string name="nav_jobs">Jobs</string>
+
+    <!-- Printers Screen -->
+    <string name="printers_title">Network &amp; USB Printers</string>
+    <string name="printers_subtitle">mDNS · IPP/IPPS · RAW 9100 · LPD · USB</string>
+    <string name="action_scan_now">Scan Network</string>
+    <string name="action_scanning">Scanning…</string>
+    <string name="action_add_manual">Add by IP</string>
+    <string name="action_system_print_settings">System Print Service</string>
+    <string name="action_verify_capabilities">Re-verify</string>
+    <string name="action_set_preferred">Set Preferred</string>
+    <string name="action_print_test_page">Print Test Sheet</string>
+    <string name="action_remove_printer">Remove Printer</string>
+    <string name="empty_printers_title">No Office Printers Detected Yet</string>
+    <string name="empty_printers_body">Connect to your office Wi-Fi or Ethernet subnet to auto-discover IPP, IPPS, Mopria, JetDirect (9100), and LPD printers, connect a USB printer, or add one by IP address.</string>
+    <string name="system_service_card_title">Android System Print Service</string>
+    <string name="system_service_card_desc">Print directly from Chrome, Docs, Gmail, Gallery, or any app using OmniPrint in Android Settings.</string>
+    <string name="system_service_open_settings">Open Settings</string>
+
+    <!-- Manual Add Dialog -->
+    <string name="manual_dialog_title">Add Printer by IP or Hostname</string>
+    <string name="manual_host_label">IP Address or Hostname</string>
+    <string name="manual_host_placeholder">e.g. 192.168.1.50 or printer.local</string>
+    <string name="manual_port_label">Port (Optional)</string>
+    <string name="manual_port_placeholder">Auto-probe 631, 9100, 515</string>
+    <string name="manual_queue_label">IPP Resource Path / LPD Queue</string>
+    <string name="manual_queue_placeholder">ipp/print or lp</string>
+    <string name="manual_probe_action">Probe &amp; Verify</string>
+    <string name="manual_probing">Probing ports &amp; capabilities…</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Print Studio -->
+    <string name="studio_title">Print Studio</string>
+    <string name="studio_select_pdf">Select PDF</string>
+    <string name="studio_select_image">Select Image</string>
+    <string name="studio_generate_test_sheet">Test Calibration Sheet</string>
+    <string name="studio_no_document_title">Choose a Document to Print</string>
+    <string name="studio_no_document_body">Load a PDF document, pick a photo via Android Photo Picker, or generate a multi-language calibration sheet to test your printer.</string>
+    <string name="studio_no_printer_selected">No printer selected. Discover or add a printer first.</string>
+    <string name="studio_print_now">Send Print Job</string>
+    <string name="studio_printing">Submitting…</string>
+    <string name="studio_engine_plan">Engine Selection Plan</string>
+    <string name="studio_capabilities_note">Only options verified on the selected printer are enabled.</string>
+
+    <!-- Print Options -->
+    <string name="opt_paper_size">Paper Size</string>
+    <string name="opt_orientation">Orientation</string>
+    <string name="opt_color_mode">Color Mode</string>
+    <string name="opt_duplex">Two-Sided (Duplex)</string>
+    <string name="opt_resolution">Resolution &amp; Quality</string>
+    <string name="opt_copies">Copies</string>
+    <string name="opt_page_range">Page Range</string>
+    <string name="opt_page_range_hint">All, or e.g. 1-3, 5</string>
+
+    <!-- Jobs Screen -->
+    <string name="jobs_title">Print Queue &amp; History</string>
+    <string name="jobs_empty_title">No Print Jobs Recorded</string>
+    <string name="jobs_empty_body">Jobs sent from OmniPrint or from other Android apps through the System Print Service will appear here with real-time transport status.</string>
+    <string name="action_clear_completed">Clear Finished</string>
+    <string name="action_cancel_job">Cancel Job</string>
+    <string name="origin_standalone">Standalone App</string>
+    <string name="origin_system_service">System Print Service</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_hero_banner">Connected office print studio blueprint banner</string>
+    <string name="cd_empty_printers">Office printer discovery radar illustration</string>
+    <string name="cd_document_preview">Rendered print document page preview</string>
+    <string name="cd_printer_icon">Printer device icon</string>
+    <string name="cd_verified_badge">Verified printer capabilities</string>
+    <string name="cd_usb_badge">USB printer connection</string>
+    <string name="cd_network_badge">Network printer connection</string>
+</resources>

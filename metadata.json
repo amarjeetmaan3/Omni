@@ -1,0 +1,6 @@
+{
+  "name": "OmniPrint",
+  "description": "Universal Android Printing Application and System Print Service supporting IPP/IPPS, Mopria, RAW 9100, LPD, USB, and multi-language PDL encoding across office printers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

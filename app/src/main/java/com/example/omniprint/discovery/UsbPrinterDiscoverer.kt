@@ -1,8 +1,10 @@
 package com.example.omniprint.discovery
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -13,13 +15,46 @@ import com.example.omniprint.model.ManufacturerNormalizer
 import com.example.omniprint.model.PrinterProtocol
 
 /**
- * Discovers directly connected USB Printer Class (Base Class 7) printers via Android USB Host API.
+ * Discovers directly connected USB Printer Class (Base Class 7) printers via Android USB Host API
+ * and listens for real-time USB OTG attach / detach / permission events.
  */
 class UsbPrinterDiscoverer(
     private val context: Context
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.example.omniprint.USB_PERMISSION"
+    }
+
+    fun registerUsbEventsReceiver(onEvent: (permissionGrantedDevice: UsbDevice?) -> Unit): BroadcastReceiver {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> onEvent(null)
+                    ACTION_USB_PERMISSION -> {
+                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                        }
+                        onEvent(if (granted) dev else null)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(ACTION_USB_PERMISSION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            context.applicationContext.registerReceiver(receiver, filter)
+        }
+        return receiver
     }
 
     fun scanAttachedUsbPrinters(): List<DiscoveredPrinter> {
@@ -30,7 +65,7 @@ class UsbPrinterDiscoverer(
             if (!isUsbPrinter(device)) continue
             val mfg = device.manufacturerName ?: ManufacturerNormalizer.detectManufacturer(device.productName)
             val model = device.productName ?: "USB Printer (VID:${device.vendorId.toString(16)} PID:${device.productId.toString(16)})"
-            val id = "usb_${device.vendorId}_${device.productId}_${device.deviceName.hashCode()}"
+            val id = "usb_${device.vendorId}_${device.productId}_${device.serialNumber ?: device.deviceName.hashCode()}"
             result.add(
                 DiscoveredPrinter(
                     id = id,

@@ -59,6 +59,8 @@ object IppOperation {
     const val GET_JOB_ATTRIBUTES: Int = 0x0009
     const val GET_JOBS: Int = 0x000A
     const val GET_PRINTER_ATTRIBUTES: Int = 0x000B
+    const val HOLD_JOB: Int = 0x000C
+    const val RELEASE_JOB: Int = 0x000D
 }
 
 object IppStatusCode {
@@ -212,7 +214,7 @@ class IppRequestBuilder(
         out.writeShort(9)
         out.writeInt(crossFeedDpi)
         out.writeInt(feedDpi)
-        out.writeByte(3) // 3 = dots per inch (DPI)
+        out.writeByte(3)
         return this
     }
 
@@ -256,6 +258,13 @@ object IppCodec {
                     "document-format-default",
                     "media-supported",
                     "media-default",
+                    "media-source-supported",
+                    "media-type-supported",
+                    "media-bottom-margin-supported",
+                    "media-top-margin-supported",
+                    "media-left-margin-supported",
+                    "media-right-margin-supported",
+                    "print-scaling-supported",
                     "printer-resolution-supported",
                     "printer-resolution-default",
                     "color-supported",
@@ -267,7 +276,13 @@ object IppCodec {
                     "pwg-raster-document-type-supported",
                     "pwg-raster-document-resolution-supported",
                     "pclm-source-resolution-supported",
-                    "mopria-certified"
+                    "mopria-certified",
+                    "marker-names",
+                    "marker-levels",
+                    "marker-low-levels",
+                    "marker-high-levels",
+                    "marker-colors",
+                    "marker-types"
                 )
             )
             .build()
@@ -284,6 +299,9 @@ object IppCodec {
         printQuality: Int?,
         resolutionDpi: Pair<Int, Int>?,
         orientationRequested: Int?,
+        mediaSource: String? = null,
+        mediaType: String? = null,
+        printScaling: String? = null,
         versionMajor: Int = 2,
         versionMinor: Int = 0,
         requestId: Int = 2
@@ -304,7 +322,8 @@ object IppCodec {
 
         val hasJobAttrs = copies != null || mediaKeyword != null || sidesKeyword != null ||
             colorModeKeyword != null || printQuality != null || resolutionDpi != null ||
-            orientationRequested != null
+            orientationRequested != null || !mediaSource.isNullOrBlank() ||
+            !mediaType.isNullOrBlank() || !printScaling.isNullOrBlank()
 
         if (hasJobAttrs) {
             builder.beginGroup(IppTags.JOB_ATTRIBUTES)
@@ -313,6 +332,12 @@ object IppCodec {
             }
             if (!mediaKeyword.isNullOrBlank()) {
                 builder.addStringAttr(IppTags.KEYWORD, "media", mediaKeyword)
+            }
+            if (!mediaSource.isNullOrBlank()) {
+                builder.addStringAttr(IppTags.KEYWORD, "media-source", mediaSource)
+            }
+            if (!mediaType.isNullOrBlank()) {
+                builder.addStringAttr(IppTags.KEYWORD, "media-type", mediaType)
             }
             if (!sidesKeyword.isNullOrBlank()) {
                 builder.addStringAttr(IppTags.KEYWORD, "sides", sidesKeyword)
@@ -329,8 +354,38 @@ object IppCodec {
             if (orientationRequested != null) {
                 builder.addIntAttr(IppTags.ENUM, "orientation-requested", orientationRequested)
             }
+            if (!printScaling.isNullOrBlank()) {
+                builder.addStringAttr(IppTags.KEYWORD, "print-scaling", printScaling)
+            }
         }
         return builder.build()
+    }
+
+    fun buildGetJobAttributesRequest(
+        printerUri: String,
+        jobId: Int,
+        versionMajor: Int = 2,
+        versionMinor: Int = 0,
+        requestId: Int = 4
+    ): ByteArray {
+        return IppRequestBuilder(
+            operationId = IppOperation.GET_JOB_ATTRIBUTES,
+            requestId = requestId,
+            versionMajor = versionMajor,
+            versionMinor = versionMinor
+        )
+            .beginGroup(IppTags.OPERATION_ATTRIBUTES)
+            .addStringAttr(IppTags.CHARSET, "attributes-charset", "utf-8")
+            .addStringAttr(IppTags.NATURAL_LANGUAGE, "attributes-natural-language", "en")
+            .addStringAttr(IppTags.URI, "printer-uri", printerUri)
+            .addIntAttr(IppTags.INTEGER, "job-id", jobId)
+            .addStringAttr(IppTags.NAME_WITHOUT_LANGUAGE, "requesting-user-name", "omniprint")
+            .addMultiStringAttr(
+                IppTags.KEYWORD,
+                "requested-attributes",
+                listOf("job-id", "job-state", "job-state-reasons", "job-impressions-completed")
+            )
+            .build()
     }
 
     fun buildCancelJobRequest(
@@ -339,9 +394,34 @@ object IppCodec {
         versionMajor: Int = 2,
         versionMinor: Int = 0,
         requestId: Int = 3
+    ): ByteArray = buildJobControlRequest(IppOperation.CANCEL_JOB, printerUri, jobId, versionMajor, versionMinor, requestId)
+
+    fun buildHoldJobRequest(
+        printerUri: String,
+        jobId: Int,
+        versionMajor: Int = 2,
+        versionMinor: Int = 0,
+        requestId: Int = 5
+    ): ByteArray = buildJobControlRequest(IppOperation.HOLD_JOB, printerUri, jobId, versionMajor, versionMinor, requestId)
+
+    fun buildReleaseJobRequest(
+        printerUri: String,
+        jobId: Int,
+        versionMajor: Int = 2,
+        versionMinor: Int = 0,
+        requestId: Int = 6
+    ): ByteArray = buildJobControlRequest(IppOperation.RELEASE_JOB, printerUri, jobId, versionMajor, versionMinor, requestId)
+
+    private fun buildJobControlRequest(
+        opId: Int,
+        printerUri: String,
+        jobId: Int,
+        versionMajor: Int,
+        versionMinor: Int,
+        requestId: Int
     ): ByteArray {
         return IppRequestBuilder(
-            operationId = IppOperation.CANCEL_JOB,
+            operationId = opId,
             requestId = requestId,
             versionMajor = versionMajor,
             versionMinor = versionMinor
@@ -409,7 +489,6 @@ object IppCodec {
                     continue
                 }
                 if (collectionDepth > 0) {
-                    // Skip nested collection members cleanly without corrupting top-level attrs
                     continue
                 }
 
@@ -426,7 +505,6 @@ object IppCodec {
                     ?.add(tag to parsedValue)
             }
         } catch (_: EOFException) {
-            // Some legacy printers close stream immediately without trailing bytes
         }
 
         fun freeze(src: Map<String, List<Pair<Int, IppValue>>>): Map<String, IppAttribute> =

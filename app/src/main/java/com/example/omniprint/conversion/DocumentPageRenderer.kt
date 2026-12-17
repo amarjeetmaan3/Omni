@@ -21,13 +21,14 @@ import com.example.omniprint.model.PrintColorMode
 import com.example.omniprint.model.PrintDocumentSource
 import com.example.omniprint.model.PrintError
 import com.example.omniprint.model.PrintJobConfig
+import com.example.omniprint.model.PrintLayoutMode
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Provides access to a normalized document (PDF or Image) for both
- * zero-conversion PDF passthrough and high-precision page rasterization.
+ * Provides access to a normalized document (PDF, Office-converted PDF, ID Card sheet, or Image)
+ * for both zero-conversion PDF passthrough and high-precision page rasterization.
  */
 class PreparedDocument(
     val displayName: String,
@@ -87,7 +88,6 @@ class PreparedDocument(
         } else if (imageBitmap != null) {
             val srcW = imageBitmap.width.toFloat().coerceAtLeast(1f)
             val srcH = imageBitmap.height.toFloat().coerceAtLeast(1f)
-            // Leave a clean 3% print margin for image prints
             val marginX = safeW * 0.03f
             val marginY = safeH * 0.03f
             val availW = safeW - marginX * 2f
@@ -112,6 +112,25 @@ class PreparedDocument(
         }
 
         return output
+    }
+
+    fun saveArchiveCopy(destFile: File): Boolean {
+        destFile.parentFile?.mkdirs()
+        return try {
+            if (rawPdfFile != null && rawPdfFile.exists()) {
+                rawPdfFile.copyTo(destFile, overwrite = true)
+                true
+            } else if (imageBitmap != null && !imageBitmap.isRecycled) {
+                FileOutputStream(destFile).use { out ->
+                    imageBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun close() {
@@ -140,12 +159,49 @@ class DocumentPageRenderer(
     private val context: Context
 ) {
     fun prepareDocument(source: PrintDocumentSource, config: PrintJobConfig): PreparedDocument {
+        val paper = config.effectivePaperSize
         return when (source) {
             is PrintDocumentSource.PdfUri -> preparePdfFromUri(source)
             is PrintDocumentSource.PdfFileDescriptor -> preparePdfFromPfd(source)
             is PrintDocumentSource.ImageUri -> prepareImageFromUri(source)
-            is PrintDocumentSource.CalibrationTestSheet -> prepareCalibrationPdf(source, config.paperSize, config.orientation)
+            is PrintDocumentSource.OfficeUri -> prepareOfficeFromUri(source, paper, config.orientation)
+            is PrintDocumentSource.IdCardPair -> prepareIdCardSheet(source, config)
+            is PrintDocumentSource.LocalFile -> prepareFromLocalFile(source)
+            is PrintDocumentSource.CalibrationTestSheet -> prepareCalibrationPdf(source, paper, config.orientation)
         }
+    }
+
+    /**
+     * Applies Booklet imposition, Photo crop/borderless, Custom paper size, Page scaling,
+     * and Text/Image watermarks when required, returning a composited PreparedDocument and
+     * updated 0-based page list.
+     */
+    fun applyLayoutCompositionIfNeeded(
+        source: PrintDocumentSource,
+        prepared: PreparedDocument,
+        selectedPages: List<Int>,
+        config: PrintJobConfig
+    ): Pair<PreparedDocument, List<Int>> {
+        if (!config.requiresLayoutRasterization || source is PrintDocumentSource.IdCardPair) {
+            return prepared to selectedPages
+        }
+        val compositedPdf = DocumentLayoutEngine.buildCompositedPdf(
+            context = context,
+            sourceDoc = prepared,
+            selectedPages = selectedPages,
+            config = config
+        )
+        val count = countPdfPages(compositedPdf)
+        val newDoc = PreparedDocument(
+            displayName = prepared.displayName,
+            pageCount = count,
+            isNativePdf = true,
+            rawPdfFile = compositedPdf,
+            imageBitmap = null,
+            ownedTempFiles = listOf(compositedPdf)
+        )
+        prepared.close()
+        return newDoc to (0 until count).toList()
     }
 
     fun renderPreviewPage(
@@ -154,16 +210,74 @@ class DocumentPageRenderer(
         maxWidthPx: Int = 720,
         config: PrintJobConfig = PrintJobConfig()
     ): Pair<Bitmap, Int> {
-        prepareDocument(source, config).use { doc ->
-            val ratio = if (config.orientation == PageOrientation.LANDSCAPE) {
-                config.paperSize.widthMils.toFloat() / config.paperSize.heightMils.toFloat()
-            } else {
-                config.paperSize.heightMils.toFloat() / config.paperSize.widthMils.toFloat()
+        val paper = config.effectivePaperSize
+        val effectiveOrientation = if (config.layoutMode == PrintLayoutMode.BOOKLET) {
+            PageOrientation.LANDSCAPE
+        } else {
+            config.orientation
+        }
+        val ratio = if (effectiveOrientation == PageOrientation.LANDSCAPE) {
+            paper.widthMils.toFloat() / paper.heightMils.toFloat()
+        } else {
+            paper.heightMils.toFloat() / paper.widthMils.toFloat()
+        }
+        val heightPx = (maxWidthPx * ratio).toInt().coerceIn(220, 1280)
+
+        prepareDocument(source, config).use { baseDoc ->
+            val rawPageCount = baseDoc.pageCount
+            val selected = runCatching {
+                PageRangeParser.parseZeroBased(config.pageRangeInput, rawPageCount)
+            }.getOrElse { (0 until rawPageCount).toList() }
+
+            if (!config.requiresLayoutRasterization || source is PrintDocumentSource.IdCardPair) {
+                val safeIdx = pageIndex.coerceIn(0, (rawPageCount - 1).coerceAtLeast(0))
+                val bmp = baseDoc.renderPageBitmap(safeIdx, maxWidthPx, heightPx, config.colorMode)
+                return bmp to rawPageCount
             }
-            val safeIndex = pageIndex.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-            val heightPx = (maxWidthPx * ratio).toInt().coerceIn(240, 1200)
-            val bmp = doc.renderPageBitmap(safeIndex, maxWidthPx, heightPx, config.colorMode)
-            return bmp to doc.pageCount
+
+            val previewPages = if (config.layoutMode == PrintLayoutMode.BOOKLET) {
+                selected
+            } else {
+                listOf(pageIndex.coerceIn(0, (rawPageCount - 1).coerceAtLeast(0)))
+            }
+            val compositedPdf = DocumentLayoutEngine.buildCompositedPdf(
+                context = context,
+                sourceDoc = baseDoc,
+                selectedPages = previewPages,
+                config = config
+            )
+            PreparedDocument(
+                displayName = baseDoc.displayName,
+                pageCount = countPdfPages(compositedPdf),
+                isNativePdf = true,
+                rawPdfFile = compositedPdf,
+                imageBitmap = null,
+                ownedTempFiles = listOf(compositedPdf)
+            ).use { composited ->
+                val targetIdx = if (config.layoutMode == PrintLayoutMode.BOOKLET) {
+                    pageIndex.coerceIn(0, (composited.pageCount - 1).coerceAtLeast(0))
+                } else {
+                    0
+                }
+                val bmp = composited.renderPageBitmap(targetIdx, maxWidthPx, heightPx, config.colorMode)
+                val reportedTotal = if (config.layoutMode == PrintLayoutMode.BOOKLET) composited.pageCount else rawPageCount
+                return bmp to reportedTotal
+            }
+        }
+    }
+
+    fun renderPageThumbnails(
+        source: PrintDocumentSource,
+        maxThumbnails: Int = 16,
+        thumbWidthPx: Int = 160,
+        config: PrintJobConfig = PrintJobConfig()
+    ): List<Pair<Int, Bitmap>> {
+        prepareDocument(source, config).use { doc ->
+            val limit = doc.pageCount.coerceAtMost(maxThumbnails)
+            val thumbHeight = (thumbWidthPx * 1.41f).toInt()
+            return (0 until limit).map { idx ->
+                idx to doc.renderPageBitmap(idx, thumbWidthPx, thumbHeight, config.colorMode)
+            }
         }
     }
 
@@ -193,6 +307,82 @@ class DocumentPageRenderer(
         } catch (e: Exception) {
             tempFile.delete()
             throw PrintError.DocumentReadError(e.message ?: "Failed to read PDF document.")
+        }
+    }
+
+    private fun prepareOfficeFromUri(
+        source: PrintDocumentSource.OfficeUri,
+        paper: PaperSizeSpec,
+        orientation: PageOrientation
+    ): PreparedDocument {
+        val pdfFile = context.contentResolver.openInputStream(source.uri)?.use { stream ->
+            OfficeDocumentConverter.convertStreamToPdf(
+                context = context,
+                inputStream = stream,
+                extension = source.extension,
+                displayName = source.displayName,
+                paperSize = paper,
+                orientation = orientation
+            )
+        } ?: throw PrintError.DocumentReadError("Could not open office document stream.")
+
+        val pageCount = countPdfPages(pdfFile)
+        return PreparedDocument(
+            displayName = source.displayName,
+            pageCount = pageCount,
+            isNativePdf = true,
+            rawPdfFile = pdfFile,
+            imageBitmap = null,
+            ownedTempFiles = listOf(pdfFile)
+        )
+    }
+
+    private fun prepareIdCardSheet(
+        source: PrintDocumentSource.IdCardPair,
+        config: PrintJobConfig
+    ): PreparedDocument {
+        val pdfFile = DocumentLayoutEngine.buildIdCardPdf(
+            context = context,
+            frontUri = source.frontUri,
+            backUri = source.backUri,
+            config = config
+        )
+        val count = countPdfPages(pdfFile)
+        return PreparedDocument(
+            displayName = source.displayName,
+            pageCount = count,
+            isNativePdf = true,
+            rawPdfFile = pdfFile,
+            imageBitmap = null,
+            ownedTempFiles = listOf(pdfFile)
+        )
+    }
+
+    private fun prepareFromLocalFile(source: PrintDocumentSource.LocalFile): PreparedDocument {
+        if (!source.file.exists()) {
+            throw PrintError.DocumentReadError("Archived file '${source.displayName}' no longer exists.")
+        }
+        return if (source.isPdf) {
+            val count = countPdfPages(source.file)
+            PreparedDocument(
+                displayName = source.displayName,
+                pageCount = count,
+                isNativePdf = true,
+                rawPdfFile = source.file,
+                imageBitmap = null,
+                ownedTempFiles = emptyList()
+            )
+        } else {
+            val bmp = BitmapFactory.decodeFile(source.file.absolutePath)
+                ?: throw PrintError.DocumentReadError("Could not decode archived image '${source.displayName}'.")
+            PreparedDocument(
+                displayName = source.displayName,
+                pageCount = 1,
+                isNativePdf = false,
+                rawPdfFile = null,
+                imageBitmap = bmp,
+                ownedTempFiles = emptyList()
+            )
         }
     }
 
@@ -268,7 +458,6 @@ class DocumentPageRenderer(
         val page = pdf.startPage(pageInfo)
         val c = page.canvas
 
-        // Crisp border & calibration header
         val bgPaint = Paint().apply { color = Color.WHITE }
         c.drawRect(0f, 0f, widthPt.toFloat(), heightPt.toFloat(), bgPaint)
 
@@ -296,7 +485,6 @@ class DocumentPageRenderer(
         c.drawText("OMNIPRINT UNIVERSAL CALIBRATION SHEET", margin + 16f, margin + 34f, titlePaint)
         c.drawText("Standards-Based Android Print Engine & System Print Service", margin + 16f, margin + 54f, subPaint)
 
-        // Device metadata block
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(15, 23, 42)
             textSize = 11f
@@ -316,7 +504,6 @@ class DocumentPageRenderer(
         y += 16f
         c.drawText("Media: ${paperSize.displayName} (${widthPt}x${heightPt} pt) • ${orientation.label}", margin + 16f, y, monoPaint)
 
-        // Color & CMYK/RGB calibration bars
         y += 28f
         val barColors = listOf(
             Color.rgb(0, 174, 239) to "CYAN",
@@ -335,7 +522,6 @@ class DocumentPageRenderer(
             c.drawText(label, left + 2f, y + 48f, monoPaint)
         }
 
-        // Grayscale step wedge (10 steps)
         y += 72f
         c.drawText("Grayscale Density Wedge (0% – 100%)", margin + 16f, y - 6f, bodyPaint)
         val stepW = usableW / 10f
@@ -347,7 +533,6 @@ class DocumentPageRenderer(
             c.drawRect(left, y, left + stepW - 2f, y + 26f, borderPaint)
         }
 
-        // Resolution & Fine Line Grid
         y += 56f
         c.drawText("Line Weight & Alignment Grid", margin + 16f, y, bodyPaint)
         y += 14f
@@ -362,7 +547,6 @@ class DocumentPageRenderer(
             y += 16f
         }
 
-        // Corner registration crosshairs
         fun drawCrosshair(cx: Float, cy: Float) {
             val cp = Paint().apply {
                 color = Color.BLACK

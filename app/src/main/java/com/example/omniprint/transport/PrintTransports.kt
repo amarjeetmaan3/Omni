@@ -47,12 +47,14 @@ interface PrintTransport {
 }
 
 /**
- * IPP / IPPS (RFC 8010 / 8011) Print-Job and Cancel-Job Transport over OkHttp.
+ * IPP / IPPS (RFC 8010 / 8011) Print-Job, Cancel-Job, Hold-Job, and Release-Job Transport over OkHttp.
  */
-class IppTransport(
-    private val httpClient: OkHttpClient = PrinterCapabilityDetector.buildLocalPrinterOkHttpClient()
-) : PrintTransport {
-    override val supportedProtocols: Set<PrinterProtocol> = setOf(PrinterProtocol.IPP, PrinterProtocol.IPPS)
+class IppTransport : PrintTransport {
+    override val supportedProtocols: Set<PrinterProtocol> = setOf(
+        PrinterProtocol.IPP,
+        PrinterProtocol.IPPS,
+        PrinterProtocol.WIFI_DIRECT
+    )
 
     override suspend fun sendJob(
         printer: DiscoveredPrinter,
@@ -71,10 +73,16 @@ class IppTransport(
         val ippScheme = if (useTls) "ipps" else "ipp"
         val url = "$httpScheme://${printer.host}:$port/$path"
         val printerUri = "$ippScheme://${printer.host}:$port/$path"
+        val client = PrinterCapabilityDetector.buildOkHttpClient(
+            useTls = useTls,
+            pinnedSha256 = printer.tlsTrustedSha256,
+            expectedHost = printer.host
+        )
 
         val caps = printer.capabilities
         val effectiveCopies = config.copies.coerceIn(1, caps.maxCopies.coerceAtLeast(1))
-        val effectiveMedia = config.paperSize.pwgName.takeIf { pwg ->
+        val targetPaper = config.effectivePaperSize
+        val effectiveMedia = targetPaper.pwgName.takeIf { pwg ->
             caps.paperSizes.isEmpty() || caps.paperSizes.any { it.pwgName == pwg }
         }
         val effectiveSides = config.duplexMode.ippKeyword.takeIf {
@@ -83,6 +91,17 @@ class IppTransport(
                 (config.duplexMode == com.example.omniprint.model.DuplexMode.SHORT_EDGE && caps.supportsDuplexShortEdge)
         }
         val effectiveColor = if (caps.supportsColor) config.colorMode.ippKeyword else "monochrome"
+        val effectiveTray = config.paperTray?.takeIf { tray ->
+            caps.mediaSourcesSupported.isEmpty() || tray in caps.mediaSourcesSupported
+        }
+        val effectiveMediaType = (config.paperType ?: if (config.layoutMode == com.example.omniprint.model.PrintLayoutMode.PHOTO) config.photoConfig.paperType else null)
+            ?.takeIf { mt -> caps.mediaTypesSupported.isEmpty() || mt in caps.mediaTypesSupported }
+        val printScaling = when {
+            config.borderless || config.scalingMode == com.example.omniprint.model.PageScalingMode.FILL_PAGE -> "fill"
+            config.scalingMode == com.example.omniprint.model.PageScalingMode.ACTUAL_SIZE -> "none"
+            config.scalingMode == com.example.omniprint.model.PageScalingMode.FIT_TO_PAGE -> "fit"
+            else -> "auto"
+        }
 
         val ippHeader = IppCodec.buildPrintJobHeader(
             printerUri = printerUri,
@@ -94,7 +113,10 @@ class IppTransport(
             colorModeKeyword = effectiveColor,
             printQuality = config.quality.ippValue,
             resolutionDpi = config.resolution.horizontalDpi to config.resolution.verticalDpi,
-            orientationRequested = config.orientation.ippValue
+            orientationRequested = config.orientation.ippValue,
+            mediaSource = effectiveTray,
+            mediaType = effectiveMediaType,
+            printScaling = printScaling
         )
 
         val payloadLen = payloadFile.length()
@@ -132,7 +154,7 @@ class IppTransport(
             .build()
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw PrintError.PrinterRejectedJob(
                         "HTTP ${response.code}",
@@ -162,31 +184,56 @@ class IppTransport(
             }
         } catch (e: PrintError) {
             throw e
+        } catch (e: javax.net.ssl.SSLException) {
+            val inspected = com.example.omniprint.security.TlsSecurityManager.inspectServerCertificate(printer.host, port)
+            if (inspected != null) {
+                throw PrintError.TlsUntrustedCertificate(
+                    host = printer.host,
+                    port = port,
+                    sha256Fingerprint = inspected.sha256Fingerprint,
+                    subjectDn = inspected.subjectDn,
+                    issuerDn = inspected.issuerDn
+                )
+            }
+            throw PrintError.TransportInterrupted(protocol, e.message ?: "TLS handshake error")
         } catch (e: Exception) {
             throw PrintError.TransportInterrupted(protocol, e.message ?: "IPP network error")
         }
     }
 
     suspend fun cancelRemoteJob(printer: DiscoveredPrinter, protocol: PrinterProtocol, remoteJobId: Int): Boolean =
-        withContext(Dispatchers.IO) {
-            try {
-                val useTls = protocol == PrinterProtocol.IPPS
-                val port = printer.protocolPorts[protocol] ?: protocol.defaultPort
-                val path = printer.resourcePath.trimStart('/').ifBlank { "ipp/print" }
-                val httpScheme = if (useTls) "https" else "http"
-                val ippScheme = if (useTls) "ipps" else "ipp"
-                val url = "$httpScheme://${printer.host}:$port/$path"
-                val printerUri = "$ippScheme://${printer.host}:$port/$path"
-                val payload = IppCodec.buildCancelJobRequest(printerUri, remoteJobId)
-                val req = Request.Builder()
-                    .url(url)
-                    .post(RequestBody.create("application/ipp".toMediaType(), payload))
-                    .build()
-                httpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
-            } catch (_: Exception) {
-                false
-            }
+        sendJobControlOp(printer, protocol) { uri -> IppCodec.buildCancelJobRequest(uri, remoteJobId) }
+
+    suspend fun holdRemoteJob(printer: DiscoveredPrinter, protocol: PrinterProtocol, remoteJobId: Int): Boolean =
+        sendJobControlOp(printer, protocol) { uri -> IppCodec.buildHoldJobRequest(uri, remoteJobId) }
+
+    suspend fun releaseRemoteJob(printer: DiscoveredPrinter, protocol: PrinterProtocol, remoteJobId: Int): Boolean =
+        sendJobControlOp(printer, protocol) { uri -> IppCodec.buildReleaseJobRequest(uri, remoteJobId) }
+
+    private suspend fun sendJobControlOp(
+        printer: DiscoveredPrinter,
+        protocol: PrinterProtocol,
+        buildRequestBytes: (printerUri: String) -> ByteArray
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val useTls = protocol == PrinterProtocol.IPPS
+            val port = printer.protocolPorts[protocol] ?: protocol.defaultPort
+            val path = printer.resourcePath.trimStart('/').ifBlank { "ipp/print" }
+            val httpScheme = if (useTls) "https" else "http"
+            val ippScheme = if (useTls) "ipps" else "ipp"
+            val url = "$httpScheme://${printer.host}:$port/$path"
+            val printerUri = "$ippScheme://${printer.host}:$port/$path"
+            val client = PrinterCapabilityDetector.buildOkHttpClient(useTls, printer.tlsTrustedSha256, printer.host)
+            val payload = buildRequestBytes(printerUri)
+            val req = Request.Builder()
+                .url(url)
+                .post(with(okhttp3.RequestBody) { payload.toRequestBody("application/ipp".toMediaType()) })
+                .build()
+            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+        } catch (_: Exception) {
+            false
         }
+    }
 }
 
 /**

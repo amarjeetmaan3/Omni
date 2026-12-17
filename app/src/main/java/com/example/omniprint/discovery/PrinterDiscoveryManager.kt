@@ -5,6 +5,7 @@ import com.example.omniprint.data.PrinterRepository
 import com.example.omniprint.model.CapabilityVerificationState
 import com.example.omniprint.model.DiscoveredPrinter
 import com.example.omniprint.model.ManufacturerNormalizer
+import com.example.omniprint.model.PrinterProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,8 +18,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates automatic mDNS network discovery, USB Host printer scanning,
- * manual IP probing, capability verification, and Room persistence.
+ * Coordinates automatic mDNS network discovery, USB Host printer scanning + OTG hotplug,
+ * manual IP probing, Wi-Fi Direct, Bluetooth, NFC, Cloud printers, renaming, TLS pinning, and Room persistence.
  * Shared by both the Standalone App and Android System Print Service.
  */
 class PrinterDiscoveryManager(
@@ -41,6 +42,14 @@ class PrinterDiscoveryManager(
     private var mdnsJob: Job? = null
 
     init {
+        usbDiscoverer.registerUsbEventsReceiver { grantedDevice ->
+            scanUsbPrinters()
+            if (grantedDevice != null) {
+                printerMap.values
+                    .filter { it.usbDeviceName == grantedDevice.deviceName }
+                    .forEach { verifyPrinterCapabilitiesAsync(it.id) }
+            }
+        }
         scope.launch {
             val saved = printerRepository.getAllOnce()
             saved.forEach { printerMap[it.id] = it }
@@ -72,6 +81,15 @@ class PrinterDiscoveryManager(
 
     fun scanUsbPrinters() {
         val usbPrinters = usbDiscoverer.scanAttachedUsbPrinters()
+        val attachedIds = usbPrinters.map { it.id }.toSet()
+
+        // Mark detached USB printers offline
+        printerMap.values.filter { PrinterProtocol.USB in it.protocolPorts && it.id !in attachedIds }.forEach { detached ->
+            if (detached.isOnline) {
+                printerMap[detached.id] = detached.copy(isOnline = false)
+            }
+        }
+
         for (usb in usbPrinters) {
             val existing = printerMap[usb.id]
             val merged = if (existing != null) {
@@ -81,14 +99,14 @@ class PrinterDiscoveryManager(
                     usbDeviceName = usb.usbDeviceName
                 )
             } else {
-                usb
+                usb.copy(isPreferred = printerMap.values.none { it.isPreferred })
             }
             printerMap[merged.id] = merged
-            publishSorted()
             if (merged.capabilities.verificationState != CapabilityVerificationState.VERIFIED) {
                 verifyPrinterCapabilitiesAsync(merged.id)
             }
         }
+        publishSorted()
     }
 
     fun hasUsbPermission(printer: DiscoveredPrinter): Boolean {
@@ -104,17 +122,46 @@ class PrinterDiscoveryManager(
         hostInput: String,
         customPort: Int?,
         resourcePath: String,
-        lpdQueue: String
+        lpdQueue: String,
+        preferredProtocol: PrinterProtocol? = null
     ): ManualProbeResult {
-        val result = manualProbe.probePrinter(hostInput, customPort, resourcePath, lpdQueue)
+        val result = manualProbe.probePrinter(hostInput, customPort, resourcePath, lpdQueue, preferredProtocol)
         if (result is ManualProbeResult.Success) {
-            val existingPreferred = printerMap.values.none { it.isPreferred }
-            val printer = result.printer.copy(isPreferred = existingPreferred)
-            printerMap[printer.id] = printer
-            printerRepository.savePrinter(printer)
-            publishSorted()
+            registerExternalPrinter(result.printer)
         }
         return result
+    }
+
+    suspend fun registerExternalPrinter(printer: DiscoveredPrinter) {
+        val existing = printerMap[printer.id]
+        val makePreferred = existing?.isPreferred ?: printerMap.values.none { it.isPreferred }
+        val merged = printer.copy(
+            customAlias = existing?.customAlias ?: printer.customAlias,
+            tlsTrustedSha256 = printer.tlsTrustedSha256 ?: existing?.tlsTrustedSha256,
+            isPreferred = makePreferred,
+            lastSeenMs = System.currentTimeMillis()
+        )
+        printerMap[merged.id] = merged
+        printerRepository.savePrinter(merged)
+        publishSorted()
+    }
+
+    suspend fun renamePrinter(printerId: String, newAlias: String?) {
+        val clean = newAlias?.trim()?.takeIf { it.isNotBlank() }
+        val existing = printerMap[printerId] ?: return
+        val updated = existing.copy(customAlias = clean)
+        printerMap[printerId] = updated
+        printerRepository.updateAlias(printerId, clean)
+        publishSorted()
+    }
+
+    suspend fun trustPrinterCertificate(printerId: String, sha256Fingerprint: String): DiscoveredPrinter? {
+        val existing = printerMap[printerId] ?: return null
+        val updated = existing.copy(tlsTrustedSha256 = sha256Fingerprint)
+        printerMap[printerId] = updated
+        printerRepository.updateTlsPin(printerId, sha256Fingerprint)
+        publishSorted()
+        return verifyPrinterNow(printerId)
     }
 
     suspend fun verifyPrinterNow(printerId: String): DiscoveredPrinter? {
@@ -134,7 +181,7 @@ class PrinterDiscoveryManager(
             verifiedCaps.makeAndModel,
             verifiedCaps.deviceIdRaw,
             latest.manufacturer,
-            latest.displayName
+            latest.effectiveName
         )
         val updated = latest.copy(
             manufacturer = updatedMfg,
@@ -160,6 +207,11 @@ class PrinterDiscoveryManager(
         }
     }
 
+    fun refreshAllStatuses() {
+        scanUsbPrinters()
+        printerMap.keys.forEach { id -> verifyPrinterCapabilitiesAsync(id) }
+    }
+
     suspend fun setPreferredPrinter(printerId: String) {
         printerMap.replaceAll { id, p -> p.copy(isPreferred = id == printerId) }
         printerRepository.setPreferred(printerId)
@@ -175,29 +227,41 @@ class PrinterDiscoveryManager(
     fun getPrinter(printerId: String): DiscoveredPrinter? = printerMap[printerId]
 
     private fun mergeMdnsAnnouncement(ann: RawMdnsPrinterAnnouncement) {
-        // Merge multiple protocols announced by the same physical printer (by UUID or host IP)
         val existingEntry = printerMap.values.firstOrNull { existing ->
             (!ann.uuid.isNullOrBlank() && existing.txtRecords["UUID"] == ann.uuid) ||
                 (existing.host.equals(ann.host, ignoreCase = true) && existing.host.isNotBlank())
         }
 
         val id = existingEntry?.id ?: "net_${ann.host.lowercase()}"
-        val mergedPorts = (existingEntry?.protocolPorts.orEmpty()) + (ann.protocol to ann.port)
+        val mergedPorts = if (ann.isScannerService) {
+            existingEntry?.protocolPorts.orEmpty()
+        } else {
+            (existingEntry?.protocolPorts.orEmpty()) + (ann.protocol to ann.port)
+        }
         val mergedSources = (existingEntry?.discoverySources.orEmpty()) + ann.source
         val mergedTxt = (existingEntry?.txtRecords.orEmpty()) + ann.txtRecords
-        val rp = if (ann.protocol.name.startsWith("IPP")) ann.resourcePath else existingEntry?.resourcePath ?: ann.resourcePath
-        val queue = if (ann.protocol.name == "LPD") ann.lpdQueue else existingEntry?.lpdQueue ?: ann.lpdQueue
+        val rp = if (!ann.isScannerService && ann.protocol.name.startsWith("IPP")) ann.resourcePath else existingEntry?.resourcePath ?: ann.resourcePath
+        val queue = if (!ann.isScannerService && ann.protocol == PrinterProtocol.LPD) ann.lpdQueue else existingEntry?.lpdQueue ?: ann.lpdQueue
         val isFirst = printerMap.isEmpty() && existingEntry == null
+
+        val supportsScan = existingEntry?.supportsScanning == true || ann.isScannerService ||
+            mergedTxt["Scan"]?.equals("T", ignoreCase = true) == true ||
+            mergedTxt["scan"]?.equals("T", ignoreCase = true) == true
+        val scannerUrl = ann.scannerEndpointUrl ?: existingEntry?.scannerEndpointUrl
 
         val merged = DiscoveredPrinter(
             id = id,
             displayName = existingEntry?.displayName?.takeIf { !it.startsWith("Printer (") } ?: ann.serviceName,
+            customAlias = existingEntry?.customAlias,
             manufacturer = if (ann.manufacturer != "Generic") ann.manufacturer else existingEntry?.manufacturer ?: ann.manufacturer,
             model = ann.model.ifBlank { existingEntry?.model ?: ann.serviceName },
             host = ann.host,
             protocolPorts = mergedPorts,
             resourcePath = rp,
             lpdQueue = queue,
+            tlsTrustedSha256 = existingEntry?.tlsTrustedSha256,
+            supportsScanning = supportsScan,
+            scannerEndpointUrl = scannerUrl,
             discoverySources = mergedSources,
             txtRecords = mergedTxt,
             capabilities = existingEntry?.capabilities ?: com.example.omniprint.model.PrinterCapabilities(),
@@ -224,7 +288,7 @@ class PrinterDiscoveryManager(
             compareByDescending<DiscoveredPrinter> { it.isPreferred }
                 .thenByDescending { it.isOnline }
                 .thenByDescending { it.capabilities.verificationState == CapabilityVerificationState.VERIFIED }
-                .thenBy { it.displayName.lowercase() }
+                .thenBy { it.effectiveName.lowercase() }
         )
         _printers.update { sorted }
     }

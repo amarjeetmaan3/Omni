@@ -256,7 +256,7 @@ class UniversalPrintService : PrintService() {
                 }
             }
 
-            val builder = PrinterInfo.Builder(printerId, printer.displayName, status)
+            val builder = PrinterInfo.Builder(printerId, printer.effectiveName, status)
                 .setDescription(desc)
 
             // STRICT RULE: Only advertise real verified capabilities to the Android Print Spooler

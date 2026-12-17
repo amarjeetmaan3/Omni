@@ -2,6 +2,7 @@ package com.example.omniprint.model
 
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import java.io.File
 
 enum class PrinterProtocol(
     val displayName: String,
@@ -11,8 +12,11 @@ enum class PrinterProtocol(
     IPPS("IPPS (TLS)", 443, 1),
     IPP("IPP / Mopria", 631, 2),
     USB("USB Direct", 0, 3),
-    RAW_9100("RAW TCP 9100", 9100, 4),
-    LPD("LPD / LPR", 515, 5)
+    WIFI_DIRECT("Wi-Fi Direct", 631, 4),
+    RAW_9100("RAW TCP 9100", 9100, 5),
+    LPD("LPD / LPR", 515, 6),
+    BLUETOOTH("Bluetooth SPP", 0, 7),
+    CLOUD_HTTPS("Cloud HTTPS Relay", 443, 8)
 }
 
 enum class PrinterLanguage(
@@ -81,6 +85,24 @@ enum class PrinterLanguage(
             "application/x-escp"
         ),
         preferenceRank = 8
+    ),
+    ESC_POS(
+        displayName = "Thermal ESC/POS",
+        primaryMimeType = "application/vnd.escpos",
+        acceptedMimeTypes = setOf(
+            "application/vnd.escpos",
+            "application/x-escpos"
+        ),
+        preferenceRank = 9
+    ),
+    ZPL(
+        displayName = "Zebra ZPL",
+        primaryMimeType = "application/zpl",
+        acceptedMimeTypes = setOf(
+            "application/zpl",
+            "application/x-zpl"
+        ),
+        preferenceRank = 10
     );
 
     companion object {
@@ -101,11 +123,23 @@ enum class PrinterLanguage(
                 upper.contains("PCLXL") || upper.contains("PCL6") || upper.contains("PCL 6") || upper.contains("PCL-XL") -> PCL_XL
                 upper == "PS" || upper.startsWith("PS ") || upper.contains("POSTSCRIPT") || upper.contains("BR-SCRIPT") || upper.contains("KPDL") -> POSTSCRIPT
                 upper.contains("PCL5") || upper.contains("PCL 5") || upper == "PCL" || upper == "PJL,PCL" -> PCL_5
+                upper.contains("ESCPOS") || upper.contains("ESC/POS") -> ESC_POS
                 upper.contains("ESC/P") || upper.contains("ESCP") || upper.contains("ESCPL") || upper.contains("ESCPR") -> ESC_P
+                upper.contains("ZPL") || upper.contains("ZEBRA") -> ZPL
                 else -> null
             }
         }
     }
+}
+
+enum class PrinterCategory(val label: String) {
+    OFFICE_LASER("Office Laser"),
+    INKJET("Inkjet"),
+    MULTIFUNCTION("Multifunction (MFP)"),
+    THERMAL("Thermal / Receipt"),
+    PHOTO("Photo Printer"),
+    CLOUD("Cloud Printer"),
+    UNKNOWN("General Printer")
 }
 
 enum class DiscoverySource(val label: String) {
@@ -114,7 +148,11 @@ enum class DiscoverySource(val label: String) {
     MDNS_PDL("mDNS RAW 9100"),
     MDNS_LPD("mDNS LPD"),
     USB("USB Host"),
-    MANUAL("Manual IP")
+    MANUAL("Manual IP"),
+    WIFI_DIRECT("Wi-Fi Direct"),
+    BLUETOOTH("Bluetooth"),
+    NFC("NFC Pairing"),
+    CLOUD("Cloud Gateway")
 }
 
 enum class CapabilityVerificationState(val label: String) {
@@ -130,6 +168,8 @@ enum class CapabilityVerificationMethod(val label: String) {
     IEEE_1284_USB("USB IEEE 1284 Device ID"),
     PJL_INFO_QUERY("PJL INFO ID / CONFIG"),
     MDNS_TXT_RECORDS("mDNS DNS-SD TXT Records"),
+    BLUETOOTH_SDP("Bluetooth SDP / Device Query"),
+    CLOUD_GATEWAY_API("Cloud Gateway Capabilities"),
     PORT_PROBE_ONLY("TCP Port Probe")
 }
 
@@ -139,7 +179,7 @@ data class PaperSizeSpec(
     val widthMils: Int,
     val heightMils: Int,
     val pcl5Code: Int = 26,
-    val pclXlMediaSize: Int = 2 // 0=Letter, 1=Legal, 2=A4, 5=A3
+    val pclXlMediaSize: Int = 2
 ) {
     val widthPoints: Double get() = widthMils * 72.0 / 1000.0
     val heightPoints: Double get() = heightMils * 72.0 / 1000.0
@@ -163,9 +203,27 @@ data class PaperSizeSpec(
         val EXECUTIVE = PaperSizeSpec("na_executive_7.25x10.5in", "Executive", 7250, 10500, pcl5Code = 1, pclXlMediaSize = 3)
         val B5 = PaperSizeSpec("jis_b5_182x257mm", "JIS B5", 7165, 10118, pcl5Code = 45, pclXlMediaSize = 13)
         val PHOTO_4X6 = PaperSizeSpec("na_index-4x6_4x6in", "4 × 6 in Photo", 4000, 6000, pcl5Code = 74, pclXlMediaSize = 0)
+        val PHOTO_5X7 = PaperSizeSpec("na_5x7_5x7in", "5 × 7 in Photo", 5000, 7000, pcl5Code = 75, pclXlMediaSize = 0)
+        val PHOTO_8X10 = PaperSizeSpec("na_govt-letter_8x10in", "8 × 10 in Photo", 8000, 10000, pcl5Code = 76, pclXlMediaSize = 0)
         val ENVELOPE_10 = PaperSizeSpec("na_number-10_4.125x9.5in", "#10 Envelope", 4125, 9500, pcl5Code = 81, pclXlMediaSize = 6)
+        val THERMAL_80MM = PaperSizeSpec("roll_80x297mm", "80mm Thermal Roll", 3150, 11693, pcl5Code = 26, pclXlMediaSize = 2)
+        val THERMAL_58MM = PaperSizeSpec("roll_58x297mm", "58mm Thermal Roll", 2283, 11693, pcl5Code = 26, pclXlMediaSize = 2)
 
-        val STANDARD_SIZES = listOf(A4, LETTER, LEGAL, A3, A5, EXECUTIVE, B5, PHOTO_4X6, ENVELOPE_10)
+        val STANDARD_SIZES = listOf(A4, LETTER, LEGAL, A3, A5, EXECUTIVE, B5, PHOTO_4X6, PHOTO_5X7, PHOTO_8X10, ENVELOPE_10)
+        val PHOTO_SIZES = listOf(PHOTO_4X6, PHOTO_5X7, PHOTO_8X10, A4, LETTER)
+
+        fun customMm(widthMm: Float, heightMm: Float): PaperSizeSpec {
+            val w = widthMm.coerceIn(30f, 450f)
+            val h = heightMm.coerceIn(30f, 650f)
+            val wMils = (w / 25.4f * 1000f).toInt()
+            val hMils = (h / 25.4f * 1000f).toInt()
+            return PaperSizeSpec(
+                pwgName = "custom_${w.toInt()}x${h.toInt()}mm",
+                displayName = "Custom (${w.toInt()} × ${h.toInt()} mm)",
+                widthMils = wMils,
+                heightMils = hMils
+            )
+        }
 
         fun fromPwgKeyword(keyword: String): PaperSizeSpec? {
             val k = keyword.trim().lowercase()
@@ -178,7 +236,11 @@ data class PaperSizeSpec(
                 k.contains("executive") -> EXECUTIVE
                 k.contains("b5") -> B5
                 k.contains("4x6") -> PHOTO_4X6
+                k.contains("5x7") -> PHOTO_5X7
+                k.contains("8x10") -> PHOTO_8X10
                 k.contains("number-10") || k.contains("env10") -> ENVELOPE_10
+                k.contains("80x") -> THERMAL_80MM
+                k.contains("58x") -> THERMAL_58MM
                 else -> parseCustomPwgDimensions(k)
             }
         }
@@ -190,7 +252,7 @@ data class PaperSizeSpec(
                 val hMm = mmMatch.groupValues[2].toDoubleOrNull() ?: return null
                 val wMils = (wMm / 25.4 * 1000.0).toInt()
                 val hMils = (hMm / 25.4 * 1000.0).toInt()
-                if (wMils in 1500..25000 && hMils in 1500..35000) {
+                if (wMils in 1100..25000 && hMils in 1100..35000) {
                     val label = keyword.substringBefore('_').uppercase() + " (${wMm.toInt()}×${hMm.toInt()} mm)"
                     return PaperSizeSpec(keyword, label, wMils, hMils)
                 }
@@ -201,7 +263,7 @@ data class PaperSizeSpec(
                 val hIn = inMatch.groupValues[2].toDoubleOrNull() ?: return null
                 val wMils = (wIn * 1000.0).toInt()
                 val hMils = (hIn * 1000.0).toInt()
-                if (wMils in 1500..25000 && hMils in 1500..35000) {
+                if (wMils in 1100..25000 && hMils in 1100..35000) {
                     return PaperSizeSpec(keyword, "${wIn}×${hIn} in", wMils, hMils)
                 }
             }
@@ -218,6 +280,7 @@ data class PrintResolutionSpec(
     val effectiveDpi: Int get() = minOf(horizontalDpi, verticalDpi)
 
     companion object {
+        val DPI_203 = PrintResolutionSpec(203, 203, "203 DPI (Thermal)")
         val DPI_300 = PrintResolutionSpec(300, 300, "300 DPI (Standard)")
         val DPI_600 = PrintResolutionSpec(600, 600, "600 DPI (High)")
         val DPI_150 = PrintResolutionSpec(150, 150, "150 DPI (Draft)")
@@ -247,13 +310,38 @@ enum class PrintQuality(val label: String, val ippValue: Int) {
     HIGH("High", 5)
 }
 
+enum class PrinterAlertSeverity { INFO, WARNING, ERROR }
+
+data class PrinterAlert(
+    val code: String,
+    val severity: PrinterAlertSeverity,
+    val title: String,
+    val detail: String
+)
+
+data class PrinterSupplyLevel(
+    val name: String,
+    val type: String,
+    val colorHex: String?,
+    val levelPercent: Int, // 0..100, or -1 if unknown/unreported
+    val lowThreshold: Int = 15,
+    val highLevel: Int = 100
+) {
+    val isKnown: Boolean get() = levelPercent in 0..100
+    val isLow: Boolean get() = isKnown && levelPercent <= lowThreshold
+}
+
 data class PrinterCapabilities(
     val verificationState: CapabilityVerificationState = CapabilityVerificationState.UNVERIFIED,
     val verificationMethod: CapabilityVerificationMethod? = null,
+    val category: PrinterCategory = PrinterCategory.UNKNOWN,
     val supportedLanguages: Set<PrinterLanguage> = emptySet(),
     val supportedMimeTypes: Set<String> = emptySet(),
     val paperSizes: List<PaperSizeSpec> = emptyList(),
     val defaultPaperSize: PaperSizeSpec? = null,
+    val mediaSourcesSupported: List<String> = emptyList(),
+    val mediaTypesSupported: List<String> = emptyList(),
+    val borderlessSupported: Boolean = false,
     val resolutions: List<PrintResolutionSpec> = emptyList(),
     val defaultResolution: PrintResolutionSpec? = null,
     val supportsColor: Boolean = false,
@@ -265,6 +353,8 @@ data class PrinterCapabilities(
     val makeAndModel: String? = null,
     val printerState: String? = null,
     val printerStateReasons: List<String> = emptyList(),
+    val alerts: List<PrinterAlert> = emptyList(),
+    val supplyLevels: List<PrinterSupplyLevel> = emptyList(),
     val deviceIdRaw: String? = null,
     val mopriaCertified: Boolean = false,
     val verifiedAtEpochMs: Long = 0L,
@@ -287,6 +377,7 @@ data class PrinterCapabilities(
 data class DiscoveredPrinter(
     val id: String,
     val displayName: String,
+    val customAlias: String? = null,
     val manufacturer: String,
     val model: String,
     val host: String,
@@ -296,6 +387,14 @@ data class DiscoveredPrinter(
     val usbDeviceName: String? = null,
     val usbVendorId: Int? = null,
     val usbProductId: Int? = null,
+    val bluetoothAddress: String? = null,
+    val wifiDirectDeviceAddress: String? = null,
+    val cloudEndpointUrl: String? = null,
+    val cloudRemotePrinterId: String? = null,
+    val cloudEndpointId: String? = null,
+    val tlsTrustedSha256: String? = null,
+    val supportsScanning: Boolean = false,
+    val scannerEndpointUrl: String? = null,
     val discoverySources: Set<DiscoverySource> = emptySet(),
     val txtRecords: Map<String, String> = emptyMap(),
     val capabilities: PrinterCapabilities = PrinterCapabilities(),
@@ -305,10 +404,16 @@ data class DiscoveredPrinter(
     val lastSeenMs: Long = System.currentTimeMillis()
 ) {
     val supportedProtocols: Set<PrinterProtocol> get() = protocolPorts.keys
+    val effectiveName: String get() = customAlias?.takeIf { it.isNotBlank() } ?: displayName
+    val isCloudPrinter: Boolean get() = PrinterProtocol.CLOUD_HTTPS in protocolPorts || !cloudEndpointUrl.isNullOrBlank()
 
     fun primaryAddressLabel(): String = when {
+        isCloudPrinter -> cloudEndpointUrl ?: "cloud://$host"
         usbDeviceName != null && host.isBlank() -> "USB • $usbDeviceName"
+        !bluetoothAddress.isNullOrBlank() && host.isBlank() -> "BT • $bluetoothAddress"
+        !wifiDirectDeviceAddress.isNullOrBlank() && host.isBlank() -> "Wi-Fi Direct • $wifiDirectDeviceAddress"
         protocolPorts.containsKey(PrinterProtocol.IPPS) -> "ipps://$host:${protocolPorts[PrinterProtocol.IPPS]}/$resourcePath"
+        protocolPorts.containsKey(PrinterProtocol.WIFI_DIRECT) -> "wifi-p2p://$host:${protocolPorts[PrinterProtocol.WIFI_DIRECT]}/$resourcePath"
         protocolPorts.containsKey(PrinterProtocol.IPP) -> "ipp://$host:${protocolPorts[PrinterProtocol.IPP]}/$resourcePath"
         protocolPorts.containsKey(PrinterProtocol.RAW_9100) -> "socket://$host:${protocolPorts[PrinterProtocol.RAW_9100]}"
         protocolPorts.containsKey(PrinterProtocol.LPD) -> "lpd://$host:${protocolPorts[PrinterProtocol.LPD]}/$lpdQueue"
@@ -318,22 +423,51 @@ data class DiscoveredPrinter(
 
 data class PrintJobConfig(
     val paperSize: PaperSizeSpec = PaperSizeSpec.A4,
+    val customWidthMm: Float? = null,
+    val customHeightMm: Float? = null,
+    val paperTray: String? = null,
+    val paperType: String? = null,
     val orientation: PageOrientation = PageOrientation.PORTRAIT,
     val colorMode: PrintColorMode = PrintColorMode.MONOCHROME,
     val duplexMode: DuplexMode = DuplexMode.NONE,
     val resolution: PrintResolutionSpec = PrintResolutionSpec.DPI_300,
     val quality: PrintQuality = PrintQuality.NORMAL,
     val copies: Int = 1,
-    val pageRangeInput: String = "" // empty = all pages
-)
+    val pageRangeInput: String = "",
+    val scalingMode: PageScalingMode = PageScalingMode.FIT_TO_PAGE,
+    val customScalePercent: Int = 100,
+    val layoutMode: PrintLayoutMode = PrintLayoutMode.STANDARD,
+    val borderless: Boolean = false,
+    val photoConfig: PhotoPrintConfig = PhotoPrintConfig(),
+    val idCardConfig: IdCardPrintConfig = IdCardPrintConfig(),
+    val bookletConfig: BookletPrintConfig = BookletPrintConfig(),
+    val watermark: WatermarkConfig = WatermarkConfig()
+) {
+    val effectivePaperSize: PaperSizeSpec
+        get() = if (customWidthMm != null && customHeightMm != null) {
+            PaperSizeSpec.customMm(customWidthMm, customHeightMm)
+        } else {
+            paperSize
+        }
+
+    val requiresLayoutRasterization: Boolean
+        get() = watermark.isActive ||
+            layoutMode != PrintLayoutMode.STANDARD ||
+            scalingMode != PageScalingMode.FIT_TO_PAGE ||
+            borderless ||
+            customWidthMm != null
+}
 
 enum class PrintJobOrigin(val label: String) {
     STANDALONE_APP("Standalone App"),
-    SYSTEM_PRINT_SERVICE("System Print Service")
+    SYSTEM_PRINT_SERVICE("System Print Service"),
+    SHARED_NETWORK_CLIENT("Shared LAN Client"),
+    CLOUD_RELAY("Cloud Print")
 }
 
 enum class PrintJobStatus(val label: String, val isTerminal: Boolean) {
     QUEUED("Queued", false),
+    PAUSED("Paused", false),
     DETECTING_CAPABILITIES("Verifying Printer", false),
     ENCODING("Encoding Document", false),
     SENDING("Transmitting", false),
@@ -352,6 +486,7 @@ data class PrintJobRecord(
     val selectedProtocol: PrinterProtocol? = null,
     val selectedLanguage: PrinterLanguage? = null,
     val remoteJobId: Int? = null,
+    val remoteJobState: String? = null,
     val totalPages: Int = 0,
     val copies: Int = 1,
     val bytesTransferred: Long = 0L,
@@ -359,6 +494,12 @@ data class PrintJobRecord(
     val progress: Float = 0f,
     val statusMessage: String = "",
     val errorMessage: String? = null,
+    val retryCount: Int = 0,
+    val priority: Int = 0,
+    val isPaused: Boolean = false,
+    val savedDocPath: String? = null,
+    val savedDocType: String? = null,
+    val savedConfigSerialized: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 )
@@ -373,6 +514,24 @@ sealed class PrintDocumentSource {
 
     data class ImageUri(
         val uri: Uri,
+        override val displayName: String
+    ) : PrintDocumentSource()
+
+    data class OfficeUri(
+        val uri: Uri,
+        override val displayName: String,
+        val extension: String
+    ) : PrintDocumentSource()
+
+    data class IdCardPair(
+        val frontUri: Uri,
+        val backUri: Uri?,
+        override val displayName: String = "ID Card Sheet.pdf"
+    ) : PrintDocumentSource()
+
+    data class LocalFile(
+        val file: File,
+        val isPdf: Boolean,
         override val displayName: String
     ) : PrintDocumentSource()
 
@@ -425,14 +584,21 @@ sealed class PrintError(val userMessage: String, val technicalDetail: String = "
     class PrinterRejectedJob(statusCode: String, detail: String) :
         PrintError("Printer rejected the job ($statusCode).", detail)
 
+    class TlsUntrustedCertificate(
+        val host: String,
+        val port: Int,
+        val sha256Fingerprint: String,
+        val subjectDn: String,
+        val issuerDn: String
+    ) : PrintError(
+        "TLS certificate for $host:$port is not trusted by system CAs (SHA-256: ${sha256Fingerprint.take(19)}…).",
+        "Subject=$subjectDn, Issuer=$issuerDn, SHA256=$sha256Fingerprint"
+    )
+
     class Cancelled : PrintError("Print job was cancelled.")
 }
 
 object PageRangeParser {
-    /**
-     * Parses expressions like "", "all", "1-3, 5, 7-9" into 0-based sorted distinct page indices.
-     * Throws IllegalArgumentException if syntax is invalid or out of bounds.
-     */
     fun parseZeroBased(input: String, totalPages: Int): List<Int> {
         if (totalPages <= 0) return emptyList()
         val trimmed = input.trim()
@@ -472,8 +638,8 @@ object ManufacturerNormalizer {
     private val knownBrands = listOf(
         "HP" to listOf("hewlett-packard", "hewlett packard", "hp ", "deskjet", "officejet", "laserjet", "envy", "pagewide", "neverstop", "smart tank"),
         "Canon" to listOf("canon", "pixma", "imageclass", "imagerunner", "maxify", "selphy", "i-sensys"),
-        "Epson" to listOf("epson", "seiko epson", "ecotank", "workforce", "expression", "surecolor", "stylus"),
-        "Brother" to listOf("brother", "hl-", "mfc-", "dcp-"),
+        "Epson" to listOf("epson", "seiko epson", "ecotank", "workforce", "expression", "surecolor", "stylus", "tm-"),
+        "Brother" to listOf("brother", "hl-", "mfc-", "dcp-", "ql-", "pj-"),
         "Samsung" to listOf("samsung", "xpress", "proxpress", "clx-", "ml-", "scx-"),
         "Xerox" to listOf("xerox", "versalink", "altalink", "phaser", "workcentre", "b210", "c230"),
         "Ricoh" to listOf("ricoh", "aficio", "sav", "lanier", "gestetner", "sp ", "im c", "mp "),
@@ -483,7 +649,10 @@ object ManufacturerNormalizer {
         "Konica Minolta" to listOf("konica", "minolta", "bizhub"),
         "Sharp" to listOf("sharp"),
         "Toshiba" to listOf("toshiba", "e-studio"),
-        "OKI" to listOf("oki", "okidata")
+        "OKI" to listOf("oki", "okidata"),
+        "Zebra" to listOf("zebra", "zd", "zt", "zq", "gk420", "lp2844"),
+        "Star" to listOf("star micronics", "tsp100", "tsp650", "mcp"),
+        "Bixolon" to listOf("bixolon", "srp-", "spp-")
     )
 
     fun detectManufacturer(vararg hints: String?): String {
@@ -495,5 +664,31 @@ object ManufacturerNormalizer {
         }
         val firstNonBlank = hints.firstOrNull { !it.isNullOrBlank() }?.trim()
         return firstNonBlank?.substringBefore(" ")?.take(24) ?: "Generic"
+    }
+
+    fun inferCategory(
+        makeModel: String?,
+        languages: Set<PrinterLanguage>,
+        supportsScanning: Boolean = false,
+        supportsColor: Boolean = false,
+        mediaSizes: List<PaperSizeSpec> = emptyList()
+    ): PrinterCategory {
+        val lower = (makeModel ?: "").lowercase()
+        return when {
+            PrinterLanguage.ESC_POS in languages || PrinterLanguage.ZPL in languages ||
+                lower.contains("thermal") || lower.contains("receipt") ||
+                lower.contains("tsp") || lower.contains("zd4") || lower.contains("srp-") -> PrinterCategory.THERMAL
+            supportsScanning || lower.contains("mfc") || lower.contains("mfp") ||
+                lower.contains("officejet") || lower.contains("workforce") ||
+                lower.contains("ecotank") || lower.contains("imageclass mf") ||
+                lower.contains("imagerunner") || lower.contains("versalink") -> PrinterCategory.MULTIFUNCTION
+            lower.contains("selphy") || lower.contains("photo") ||
+                (mediaSizes.isNotEmpty() && mediaSizes.all { it.widthMils <= 5500 }) -> PrinterCategory.PHOTO
+            lower.contains("laser") || lower.contains("hl-") || lower.contains("ecosys") ||
+                PrinterLanguage.PCL_XL in languages || PrinterLanguage.PCL_5 in languages -> PrinterCategory.OFFICE_LASER
+            lower.contains("deskjet") || lower.contains("pixma") || lower.contains("envy") ||
+                PrinterLanguage.ESC_P in languages || supportsColor -> PrinterCategory.INKJET
+            else -> PrinterCategory.UNKNOWN
+        }
     }
 }

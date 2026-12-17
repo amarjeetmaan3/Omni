@@ -27,12 +27,15 @@ data class RawMdnsPrinterAnnouncement(
     val manufacturer: String,
     val model: String,
     val uuid: String?,
-    val txtRecords: Map<String, String>
+    val txtRecords: Map<String, String>,
+    val isScannerService: Boolean = false,
+    val scannerEndpointUrl: String? = null
 )
 
 /**
- * Discovers network printers via Android NsdManager (mDNS / DNS-SD) across
- * IPP (_ipp._tcp), IPPS (_ipps._tcp), RAW JetDirect (_pdl-datastream._tcp), and LPD (_printer._tcp).
+ * Discovers network printers & eSCL scanners via Android NsdManager (mDNS / DNS-SD) across
+ * IPP (_ipp._tcp), IPPS (_ipps._tcp), RAW JetDirect (_pdl-datastream._tcp), LPD (_printer._tcp),
+ * and eSCL AirScan (_uscan._tcp, _uscans._tcp).
  */
 class MdnsPrinterDiscoverer(
     private val context: Context
@@ -41,7 +44,9 @@ class MdnsPrinterDiscoverer(
         Triple("_ipps._tcp.", PrinterProtocol.IPPS, DiscoverySource.MDNS_IPPS),
         Triple("_ipp._tcp.", PrinterProtocol.IPP, DiscoverySource.MDNS_IPP),
         Triple("_pdl-datastream._tcp.", PrinterProtocol.RAW_9100, DiscoverySource.MDNS_PDL),
-        Triple("_printer._tcp.", PrinterProtocol.LPD, DiscoverySource.MDNS_LPD)
+        Triple("_printer._tcp.", PrinterProtocol.LPD, DiscoverySource.MDNS_LPD),
+        Triple("_uscans._tcp.", PrinterProtocol.IPPS, DiscoverySource.MDNS_IPPS),
+        Triple("_uscan._tcp.", PrinterProtocol.IPP, DiscoverySource.MDNS_IPP)
     )
 
     fun discoverPrinters(): Flow<RawMdnsPrinterAnnouncement> = callbackFlow {
@@ -62,12 +67,12 @@ class MdnsPrinterDiscoverer(
         }
 
         val resolveExecutor = Executors.newSingleThreadExecutor()
-        val pendingResolves = ConcurrentLinkedQueue<Triple<NsdServiceInfo, PrinterProtocol, DiscoverySource>>()
+        val pendingResolves = ConcurrentLinkedQueue<Pair<NsdServiceInfo, Triple<String, PrinterProtocol, DiscoverySource>>>()
         val isResolving = AtomicBoolean(false)
         val activeDiscoveryListeners = mutableListOf<NsdManager.DiscoveryListener>()
         val activeCallbacks = mutableListOf<Any>()
 
-        fun emitResolved(info: NsdServiceInfo, protocol: PrinterProtocol, source: DiscoverySource) {
+        fun emitResolved(info: NsdServiceInfo, serviceType: String, protocol: PrinterProtocol, source: DiscoverySource) {
             val hostAddress = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 info.hostAddresses.firstOrNull { !it.isLoopbackAddress }?.hostAddress
             } else {
@@ -75,10 +80,16 @@ class MdnsPrinterDiscoverer(
                 info.host?.hostAddress
             } ?: return
 
+            val isScan = serviceType.startsWith("_uscan")
             val port = info.port.takeIf { it > 0 } ?: protocol.defaultPort
             val txt = info.attributes.mapValues { (_, bytes) ->
                 if (bytes == null) "" else String(bytes, StandardCharsets.UTF_8)
             }
+            val rs = txt["rs"]?.trimStart('/')?.ifBlank { "eSCL" } ?: "eSCL"
+            val scannerUrl = if (isScan) {
+                val scheme = if (serviceType.contains("uscans")) "https" else "http"
+                "$scheme://$hostAddress:$port/$rs"
+            } else null
             val rp = txt["rp"]?.trimStart('/')?.ifBlank { "ipp/print" } ?: "ipp/print"
             val queue = txt["rp"]?.trimStart('/')?.ifBlank { "lp" } ?: "lp"
             val model = txt["ty"] ?: txt["usb_MDL"] ?: txt["product"]?.trim('(', ')') ?: info.serviceName
@@ -102,7 +113,9 @@ class MdnsPrinterDiscoverer(
                     manufacturer = manufacturer,
                     model = model,
                     uuid = uuid,
-                    txtRecords = txt
+                    txtRecords = txt,
+                    isScannerService = isScan,
+                    scannerEndpointUrl = scannerUrl
                 )
             )
         }
@@ -114,7 +127,8 @@ class MdnsPrinterDiscoverer(
                 isResolving.set(false)
                 return
             }
-            val (serviceInfo, protocol, source) = next
+            val (serviceInfo, meta) = next
+            val (serviceType, protocol, source) = meta
             try {
                 @Suppress("DEPRECATION")
                 nsdManager.resolveService(
@@ -126,7 +140,7 @@ class MdnsPrinterDiscoverer(
                         }
 
                         override fun onServiceResolved(resolved: NsdServiceInfo) {
-                            emitResolved(resolved, protocol, source)
+                            emitResolved(resolved, serviceType, protocol, source)
                             isResolving.set(false)
                             drainLegacyResolveQueue()
                         }
@@ -152,7 +166,7 @@ class MdnsPrinterDiscoverer(
                             val cb = object : NsdManager.ServiceInfoCallback {
                                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
                                 override fun onServiceUpdated(updated: NsdServiceInfo) {
-                                    emitResolved(updated, protocol, source)
+                                    emitResolved(updated, serviceType, protocol, source)
                                 }
                                 override fun onServiceLost() {}
                                 override fun onServiceInfoCallbackUnregistered() {}
@@ -162,7 +176,7 @@ class MdnsPrinterDiscoverer(
                         } catch (_: Exception) {
                         }
                     } else {
-                        pendingResolves.offer(Triple(serviceInfo, protocol, source))
+                        pendingResolves.offer(serviceInfo to Triple(serviceType, protocol, source))
                         drainLegacyResolveQueue()
                     }
                 }

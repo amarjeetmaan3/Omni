@@ -29,8 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Print
@@ -39,6 +43,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -49,9 +55,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +69,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,9 +87,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.omniprint.discovery.BluetoothPrinterCandidate
+import com.example.omniprint.discovery.WifiDirectPeerInfo
 import com.example.omniprint.model.CapabilityVerificationState
 import com.example.omniprint.model.DiscoveredPrinter
+import com.example.omniprint.model.PrinterAlertSeverity
+import com.example.omniprint.model.PrinterLanguage
 import com.example.omniprint.model.PrinterProtocol
+import com.example.omniprint.model.PrinterSupplyLevel
+import com.example.omniprint.nfc.NfcHardwareStatus
+import com.example.omniprint.sharing.PrinterSharingState
 import com.example.ui.theme.InkMidnight
 import com.example.ui.theme.MonoLabelStyle
 
@@ -88,23 +107,51 @@ fun PrintersScreen(
     isScanning: Boolean,
     manualDialog: ManualAddDialogState,
     inspectedPrinter: DiscoveredPrinter?,
+    diagnosticsState: DiagnosticsDialogState,
+    sharingState: PrinterSharingState,
+    wifiDirectSupported: Boolean,
+    wifiDirectPeers: List<WifiDirectPeerInfo>,
+    wifiDirectDiscovering: Boolean,
+    wifiDirectStatus: String?,
+    bluetoothAvailable: Boolean,
+    bluetoothEnabled: Boolean,
+    bluetoothCandidates: List<BluetoothPrinterCandidate>,
+    bluetoothScanning: Boolean,
+    bluetoothStatus: String?,
+    nfcStatus: NfcHardwareStatus,
+    nfcStatusMessage: String?,
     hasUsbPermission: (DiscoveredPrinter) -> Boolean,
     onRefreshScan: () -> Unit,
+    onRefreshAllStatuses: () -> Unit,
     onOpenManualDialog: () -> Unit,
     onDismissManualDialog: () -> Unit,
     onUpdateManualHost: (String) -> Unit,
     onUpdateManualPort: (String) -> Unit,
     onUpdateManualResourcePath: (String) -> Unit,
     onUpdateManualLpdQueue: (String) -> Unit,
+    onUpdateManualProtocol: (PrinterProtocol?) -> Unit,
     onProbeManualPrinter: () -> Unit,
     onInspectPrinter: (String?) -> Unit,
     onVerifyPrinter: (String) -> Unit,
+    onRenamePrinter: (String, String) -> Unit,
     onSetPreferred: (String) -> Unit,
     onRemovePrinter: (String) -> Unit,
     onRequestUsbPermission: (DiscoveredPrinter) -> Unit,
-    onOpenPrintTestSheet: (DiscoveredPrinter) -> Unit
+    onOpenPrintTestSheet: (DiscoveredPrinter) -> Unit,
+    onRunDiagnostics: (DiscoveredPrinter) -> Unit,
+    onDismissDiagnostics: () -> Unit,
+    onTrustCertificate: (String, String) -> Unit,
+    onToggleSharing: (DiscoveredPrinter, Boolean) -> Unit,
+    onRegenerateSharingPin: () -> Unit,
+    onSetSharingRequirePin: (Boolean) -> Unit,
+    onScanWifiDirect: () -> Unit,
+    onConnectWifiDirectPeer: (WifiDirectPeerInfo) -> Unit,
+    onScanBluetooth: () -> Unit,
+    onAddBluetoothPrinter: (BluetoothPrinterCandidate, PrinterLanguage) -> Unit
 ) {
     val context = LocalContext.current
+    var showWirelessSheet by remember { mutableStateOf(false) }
+    var renameTargetPrinter by remember { mutableStateOf<DiscoveredPrinter?>(null) }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -117,17 +164,16 @@ fun PrintersScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Precision Print Studio Hero Banner
             item(key = "hero_header") {
                 PrinterStudioHeroCard(
                     printerCount = printers.size,
                     isScanning = isScanning,
                     onRefreshScan = onRefreshScan,
-                    onOpenManualDialog = onOpenManualDialog
+                    onOpenManualDialog = onOpenManualDialog,
+                    onOpenWirelessSheet = { showWirelessSheet = true }
                 )
             }
 
-            // System Print Service Integration Card
             item(key = "system_service_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -181,7 +227,16 @@ fun PrintersScreen(
                 }
             }
 
-            // Empty State vs Discovered Printers
+            item(key = "printer_sharing_card") {
+                PrinterSharingCard(
+                    printers = printers,
+                    sharingState = sharingState,
+                    onToggleSharing = onToggleSharing,
+                    onRegeneratePin = onRegenerateSharingPin,
+                    onSetRequirePin = onSetSharingRequirePin
+                )
+            }
+
             if (printers.isEmpty()) {
                 item(key = "empty_printers") {
                     EmptyPrintersCard(
@@ -197,15 +252,25 @@ fun PrintersScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${printers.size} Printer${if (printers.size == 1) "" else "s"} Available",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "Tap to inspect capabilities",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column {
+                            Text(
+                                text = "${printers.size} Printer${if (printers.size == 1) "" else "s"} Available",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "Tap a printer for status, ink levels & diagnostics",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = onRefreshAllStatuses,
+                            modifier = Modifier.testTag("refresh_all_statuses_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Poll Status")
+                        }
                     }
                 }
 
@@ -222,7 +287,6 @@ fun PrintersScreen(
         }
     }
 
-    // Manual Add Printer Dialog
     if (manualDialog.isOpen) {
         ManualAddPrinterDialog(
             state = manualDialog,
@@ -231,11 +295,11 @@ fun PrintersScreen(
             onPortChange = onUpdateManualPort,
             onResourcePathChange = onUpdateManualResourcePath,
             onLpdQueueChange = onUpdateManualLpdQueue,
+            onProtocolChange = onUpdateManualProtocol,
             onSubmit = onProbeManualPrinter
         )
     }
 
-    // Printer Capabilities Inspector Sheet
     if (inspectedPrinter != null) {
         ModalBottomSheet(
             onDismissRequest = { onInspectPrinter(null) },
@@ -245,6 +309,8 @@ fun PrintersScreen(
                 printer = inspectedPrinter,
                 hasUsbPermission = hasUsbPermission(inspectedPrinter),
                 onVerify = { onVerifyPrinter(inspectedPrinter.id) },
+                onRename = { renameTargetPrinter = inspectedPrinter },
+                onRunDiagnostics = { onRunDiagnostics(inspectedPrinter) },
                 onSetPreferred = { onSetPreferred(inspectedPrinter.id) },
                 onRequestUsbPermission = { onRequestUsbPermission(inspectedPrinter) },
                 onPrintTestSheet = {
@@ -255,14 +321,56 @@ fun PrintersScreen(
             )
         }
     }
+
+    renameTargetPrinter?.let { target ->
+        RenamePrinterDialog(
+            printer = target,
+            onDismiss = { renameTargetPrinter = null },
+            onConfirm = { newAlias ->
+                onRenamePrinter(target.id, newAlias)
+                renameTargetPrinter = null
+            }
+        )
+    }
+
+    if (diagnosticsState.isOpen) {
+        DiagnosticsModalSheet(
+            state = diagnosticsState,
+            onDismiss = onDismissDiagnostics,
+            onTrustCertificate = onTrustCertificate
+        )
+    }
+
+    if (showWirelessSheet) {
+        WirelessAndNfcSheet(
+            wifiDirectSupported = wifiDirectSupported,
+            wifiDirectPeers = wifiDirectPeers,
+            wifiDirectDiscovering = wifiDirectDiscovering,
+            wifiDirectStatus = wifiDirectStatus,
+            bluetoothAvailable = bluetoothAvailable,
+            bluetoothEnabled = bluetoothEnabled,
+            bluetoothCandidates = bluetoothCandidates,
+            bluetoothScanning = bluetoothScanning,
+            bluetoothStatus = bluetoothStatus,
+            nfcStatus = nfcStatus,
+            nfcStatusMessage = nfcStatusMessage,
+            onScanWifiDirect = onScanWifiDirect,
+            onConnectWifiDirectPeer = onConnectWifiDirectPeer,
+            onScanBluetooth = onScanBluetooth,
+            onAddBluetoothPrinter = onAddBluetoothPrinter,
+            onDismiss = { showWirelessSheet = false }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrinterStudioHeroCard(
     printerCount: Int,
     isScanning: Boolean,
     onRefreshScan: () -> Unit,
-    onOpenManualDialog: () -> Unit
+    onOpenManualDialog: () -> Unit,
+    onOpenWirelessSheet: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -272,7 +380,7 @@ private fun PrinterStudioHeroCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(216.dp)
+                .height(236.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_hero_print_studio_1797353090178),
@@ -287,7 +395,7 @@ private fun PrinterStudioHeroCard(
                         Brush.verticalGradient(
                             colors = listOf(
                                 InkMidnight.copy(alpha = 0.50f),
-                                InkMidnight.copy(alpha = 0.88f)
+                                InkMidnight.copy(alpha = 0.90f)
                             )
                         )
                     )
@@ -295,51 +403,45 @@ private fun PrinterStudioHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp),
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
                 ) {
-                    Surface(
-                        color = Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color(0xFF38BDF8)
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF2DD4BF))
-                                )
-                            }
-                            Text(
-                                text = if (isScanning) "mDNS + USB Active" else "$printerCount Discovered",
-                                style = MonoLabelStyle,
-                                color = Color.White
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFF38BDF8)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF2DD4BF))
                             )
                         }
+                        Text(
+                            text = if (isScanning) "Discovering Network + USB…" else "$printerCount Printers Ready",
+                            style = MonoLabelStyle,
+                            color = Color.White
+                        )
                     }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = stringResource(R.string.printers_title),
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = Color.White
                     )
                     Text(
@@ -347,13 +449,16 @@ private fun PrinterStudioHeroCard(
                         style = MonoLabelStyle,
                         color = Color(0xFFCBD5E1)
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = onRefreshScan,
                             modifier = Modifier.testTag("scan_network_button")
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_scan_now))
                         }
@@ -362,14 +467,18 @@ private fun PrinterStudioHeroCard(
                             modifier = Modifier.testTag("add_manual_printer_button"),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f))
                         ) {
-                            Icon(
-                                Icons.Default.Add,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(stringResource(R.string.action_add_manual), color = Color.White)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenWirelessSheet,
+                            modifier = Modifier.testTag("open_wireless_nfc_button"),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f))
+                        ) {
+                            Icon(Icons.Default.Wifi, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_wireless_pairing), color = Color.White)
                         }
                     }
                 }
@@ -405,10 +514,7 @@ private fun EmptyPrintersCard(
                     .clip(MaterialTheme.shapes.medium),
                 contentScale = ContentScale.Crop
             )
-            Text(
-                text = stringResource(R.string.empty_printers_title),
-                style = MaterialTheme.typography.titleLarge
-            )
+            Text(text = stringResource(R.string.empty_printers_title), style = MaterialTheme.typography.titleLarge)
             Text(
                 text = stringResource(R.string.empty_printers_body),
                 style = MaterialTheme.typography.bodyMedium,
@@ -441,7 +547,8 @@ private fun PrinterCard(
     onClick: () -> Unit,
     onTogglePreferred: () -> Unit
 ) {
-    val isUsb = printer.protocolPorts.containsKey(PrinterProtocol.USB) && printer.host.isBlank()
+    val isUsb = PrinterProtocol.USB in printer.protocolPorts && printer.host.isBlank()
+    val isBt = PrinterProtocol.BLUETOOTH in printer.protocolPorts
     val caps = printer.capabilities
 
     Card(
@@ -468,14 +575,27 @@ private fun PrinterCard(
             ) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (printer.isCloudPrinter) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
                     modifier = Modifier.size(48.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isUsb) Icons.Default.Usb else Icons.Default.Print,
+                            imageVector = when {
+                                printer.isCloudPrinter -> Icons.Default.Cloud
+                                isUsb -> Icons.Default.Usb
+                                isBt -> Icons.Default.Bluetooth
+                                else -> Icons.Default.Print
+                            },
                             contentDescription = stringResource(R.string.cd_printer_icon),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            tint = if (printer.isCloudPrinter) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
                         )
                     }
                 }
@@ -485,7 +605,7 @@ private fun PrinterCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = printer.displayName,
+                            text = printer.effectiveName,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -494,9 +614,9 @@ private fun PrinterCard(
                         VerificationPill(caps.verificationState)
                     }
                     Text(
-                        text = "${printer.manufacturer} • ${printer.model}",
+                        text = "${printer.manufacturer} • ${caps.category.label} • ${if (printer.isOnline) "Online" else "Offline"}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (printer.isOnline) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -520,10 +640,42 @@ private fun PrinterCard(
                 }
             }
 
+            if (caps.alerts.isNotEmpty()) {
+                val primaryAlert = caps.alerts.first()
+                Surface(
+                    color = if (primaryAlert.severity == PrinterAlertSeverity.ERROR) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "${primaryAlert.title}: ${primaryAlert.detail}",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                MiniTagChip(
+                    label = if (printer.isCloudPrinter) stringResource(R.string.cloud_badge) else stringResource(R.string.local_badge),
+                    containerColor = if (printer.isCloudPrinter) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (printer.isCloudPrinter) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 printer.supportedProtocols.sortedBy { it.preferenceRank }.forEach { proto ->
                     MiniTagChip(
                         label = proto.displayName,
@@ -531,7 +683,7 @@ private fun PrinterCard(
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                caps.supportedLanguages.sortedBy { it.preferenceRank }.take(4).forEach { lang ->
+                caps.supportedLanguages.sortedBy { it.preferenceRank }.take(3).forEach { lang ->
                     MiniTagChip(
                         label = lang.displayName,
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -590,15 +742,8 @@ private fun VerificationPill(state: CapabilityVerificationState) {
 }
 
 @Composable
-private fun MiniTagChip(
-    label: String,
-    containerColor: Color,
-    contentColor: Color
-) {
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(6.dp)
-    ) {
+private fun MiniTagChip(label: String, containerColor: Color, contentColor: Color) {
+    Surface(color = containerColor, shape = RoundedCornerShape(6.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
@@ -614,6 +759,8 @@ private fun PrinterCapabilitiesSheetContent(
     printer: DiscoveredPrinter,
     hasUsbPermission: Boolean,
     onVerify: () -> Unit,
+    onRename: () -> Unit,
+    onRunDiagnostics: () -> Unit,
     onSetPreferred: () -> Unit,
     onRequestUsbPermission: () -> Unit,
     onPrintTestSheet: () -> Unit,
@@ -626,7 +773,7 @@ private fun PrinterCapabilitiesSheetContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -634,9 +781,9 @@ private fun PrinterCapabilitiesSheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(printer.displayName, style = MaterialTheme.typography.headlineSmall)
+                Text(printer.effectiveName, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "${printer.manufacturer} • ${printer.model}",
+                    "${printer.manufacturer} • ${printer.model} • ${caps.category.label}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -658,13 +805,40 @@ private fun PrinterCapabilitiesSheetContent(
             }
         }
 
+        if (caps.alerts.isNotEmpty()) {
+            Text("Hardware Status & Alerts", style = MaterialTheme.typography.titleSmall)
+            caps.alerts.forEach { alert ->
+                Surface(
+                    color = if (alert.severity == PrinterAlertSeverity.ERROR) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(alert.title, style = MaterialTheme.typography.titleSmall)
+                        Text(alert.detail, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        if (caps.supplyLevels.isNotEmpty()) {
+            Text("Ink & Toner Levels (Reported by Printer)", style = MaterialTheme.typography.titleSmall)
+            caps.supplyLevels.forEach { supply ->
+                SupplyLevelBar(supply)
+            }
+        }
+
         HorizontalDivider()
 
-        // Verification Details
-        CapabilityRow("Verification Method", caps.verificationMethod?.label ?: "Not yet verified")
+        CapabilityRow("Printer State", "${caps.printerState ?: "Unknown"} (${if (printer.isOnline) "Online" else "Offline"})")
+        CapabilityRow("Verification", caps.verificationMethod?.label ?: "Not yet verified")
         CapabilityRow("Protocols", printer.protocolPorts.entries.joinToString(", ") { "${it.key.displayName} (${it.value})" })
         CapabilityRow(
-            "Verified Languages (PDL)",
+            "Languages (PDL)",
             caps.supportedLanguages.joinToString(", ") { it.displayName }.ifBlank { "None detected" }
         )
         CapabilityRow(
@@ -682,31 +856,18 @@ private fun PrinterCapabilitiesSheetContent(
             }.ifEmpty { listOf("Single-Sided Only") }.joinToString(", ")
         )
         CapabilityRow("Max Copies", "${caps.maxCopies}")
+        if (caps.mediaSourcesSupported.isNotEmpty()) {
+            CapabilityRow("Paper Trays", caps.mediaSourcesSupported.joinToString(", "))
+        }
+        if (caps.mediaTypesSupported.isNotEmpty()) {
+            CapabilityRow("Paper Types", caps.mediaTypesSupported.take(6).joinToString(", "))
+        }
 
         if (caps.paperSizes.isNotEmpty()) {
             Text("Verified Paper Sizes", style = MaterialTheme.typography.titleSmall)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 caps.paperSizes.forEach { size ->
                     AssistChip(onClick = {}, label = { Text(size.displayName) })
-                }
-            }
-        }
-
-        if (caps.resolutions.isNotEmpty()) {
-            Text("Verified Resolutions", style = MaterialTheme.typography.titleSmall)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                caps.resolutions.forEach { res ->
-                    MiniTagChip(
-                        res.label,
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
@@ -728,43 +889,58 @@ private fun PrinterCapabilitiesSheetContent(
 
         HorizontalDivider()
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilledTonalButton(
                 onClick = onVerify,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("reverify_capabilities_button")
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(stringResource(R.string.action_verify_capabilities))
             }
+            FilledTonalButton(
+                onClick = onRunDiagnostics,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("run_diagnostics_button")
+            ) {
+                Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.action_run_diagnostics))
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = onPrintTestSheet,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("print_test_sheet_button")
             ) {
-                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
+                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(stringResource(R.string.action_print_test_page))
+            }
+            OutlinedButton(
+                onClick = onRename,
+                modifier = Modifier.testTag("rename_printer_button")
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.action_rename_printer))
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = onSetPreferred,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("sheet_set_preferred_button")
             ) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(if (printer.isPreferred) "Preferred Printer" else stringResource(R.string.action_set_preferred))
             }
@@ -783,6 +959,32 @@ private fun PrinterCapabilitiesSheetContent(
 }
 
 @Composable
+private fun SupplyLevelBar(supply: PrinterSupplyLevel) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("${supply.name} (${supply.type})", style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = if (supply.isKnown) "${supply.levelPercent}%" else "Level unavailable",
+                style = MonoLabelStyle,
+                color = if (supply.isLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (supply.isKnown) {
+            LinearProgressIndicator(
+                progress = { (supply.levelPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
+        }
+    }
+}
+
+@Composable
 private fun CapabilityRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -792,16 +994,17 @@ private fun CapabilityRow(label: String, value: String) {
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.42f)
+            modifier = Modifier.weight(0.40f)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            modifier = Modifier.weight(0.58f)
+            modifier = Modifier.weight(0.60f)
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ManualAddPrinterDialog(
     state: ManualAddDialogState,
@@ -810,14 +1013,26 @@ private fun ManualAddPrinterDialog(
     onPortChange: (String) -> Unit,
     onResourcePathChange: (String) -> Unit,
     onLpdQueueChange: (String) -> Unit,
+    onProtocolChange: (PrinterProtocol?) -> Unit,
     onSubmit: () -> Unit
 ) {
+    val protocolChoices = listOf(
+        null to "Auto-Probe",
+        PrinterProtocol.IPP to "IPP (631)",
+        PrinterProtocol.IPPS to "IPPS (443)",
+        PrinterProtocol.RAW_9100 to "RAW (9100)",
+        PrinterProtocol.LPD to "LPD (515)"
+    )
+
     AlertDialog(
         onDismissRequest = { if (!state.isProbing) onDismiss() },
         icon = { Icon(Icons.Default.Lan, contentDescription = null) },
         title = { Text(stringResource(R.string.manual_dialog_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = state.host,
                     onValueChange = onHostChange,
@@ -829,6 +1044,18 @@ private fun ManualAddPrinterDialog(
                         .fillMaxWidth()
                         .testTag("manual_host_input")
                 )
+
+                Text(stringResource(R.string.manual_protocol_label), style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    protocolChoices.forEach { (proto, label) ->
+                        FilterChip(
+                            selected = state.preferredProtocol == proto,
+                            onClick = { onProtocolChange(proto) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = state.portText,
                     onValueChange = onPortChange,
@@ -851,6 +1078,16 @@ private fun ManualAddPrinterDialog(
                         .fillMaxWidth()
                         .testTag("manual_path_input")
                 )
+                if (state.preferredProtocol == PrinterProtocol.LPD) {
+                    OutlinedTextField(
+                        value = state.lpdQueue,
+                        onValueChange = onLpdQueueChange,
+                        label = { Text("LPD Queue Name") },
+                        singleLine = true,
+                        enabled = !state.isProbing,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 AnimatedVisibility(visible = state.errorMessage != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -866,15 +1103,9 @@ private fun ManualAddPrinterDialog(
                     }
                 }
                 if (state.isProbing) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = stringResource(R.string.manual_probing),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Text(text = stringResource(R.string.manual_probing), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -889,10 +1120,7 @@ private fun ManualAddPrinterDialog(
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !state.isProbing
-            ) {
+            TextButton(onClick = onDismiss, enabled = !state.isProbing) {
                 Text(stringResource(R.string.action_cancel))
             }
         }

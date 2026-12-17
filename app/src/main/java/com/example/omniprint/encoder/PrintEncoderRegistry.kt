@@ -93,19 +93,20 @@ class PdfDirectEncoder : PrintEncoder {
 
         // Convert image or selected page range to a valid PDF document
         val pdf = PdfDocument()
+        val paper = config.effectivePaperSize
         val widthPt = if (config.orientation == PageOrientation.LANDSCAPE) {
-            config.paperSize.heightPoints.toInt()
+            paper.heightPoints.toInt()
         } else {
-            config.paperSize.widthPoints.toInt()
+            paper.widthPoints.toInt()
         }
         val heightPt = if (config.orientation == PageOrientation.LANDSCAPE) {
-            config.paperSize.widthPoints.toInt()
+            paper.widthPoints.toInt()
         } else {
-            config.paperSize.heightPoints.toInt()
+            paper.heightPoints.toInt()
         }
         val renderDpi = config.resolution.effectiveDpi.coerceIn(150, 300)
-        val bmpW = config.paperSize.pixelWidth(renderDpi, config.orientation)
-        val bmpH = config.paperSize.pixelHeight(renderDpi, config.orientation)
+        val bmpW = paper.pixelWidth(renderDpi, config.orientation)
+        val bmpH = paper.pixelHeight(renderDpi, config.orientation)
 
         try {
             selectedPages.forEachIndexed { idx, pageIndex ->
@@ -134,7 +135,7 @@ class PdfDirectEncoder : PrintEncoder {
 }
 
 /**
- * Centralized registry of all standard office PDL encoders.
+ * Centralized registry of all standard office & thermal PDL encoders.
  * Selects the optimal encoder strictly from verified printer capabilities — never sends an unsupported PDL.
  */
 class PrintEncoderRegistry(
@@ -159,7 +160,10 @@ class PrintEncoderRegistry(
         if (capabilities.supportedLanguages.isEmpty()) return null
 
         val protocolOrder: List<PrinterLanguage> = when (protocol) {
-            PrinterProtocol.IPPS, PrinterProtocol.IPP -> listOf(
+            PrinterProtocol.IPPS,
+            PrinterProtocol.IPP,
+            PrinterProtocol.WIFI_DIRECT,
+            PrinterProtocol.CLOUD_HTTPS -> listOf(
                 PrinterLanguage.PDF,
                 PrinterLanguage.PWG_RASTER,
                 PrinterLanguage.APPLE_URF,
@@ -167,17 +171,31 @@ class PrintEncoderRegistry(
                 PrinterLanguage.POSTSCRIPT,
                 PrinterLanguage.PCL_XL,
                 PrinterLanguage.PCL_5,
-                PrinterLanguage.ESC_P
+                PrinterLanguage.ESC_P,
+                PrinterLanguage.ESC_POS,
+                PrinterLanguage.ZPL
             )
-            PrinterProtocol.RAW_9100, PrinterProtocol.LPD, PrinterProtocol.USB -> listOf(
+            PrinterProtocol.RAW_9100,
+            PrinterProtocol.LPD,
+            PrinterProtocol.USB -> listOf(
                 PrinterLanguage.PDF,
                 PrinterLanguage.PCL_XL,
                 PrinterLanguage.POSTSCRIPT,
                 PrinterLanguage.PCL_5,
                 PrinterLanguage.ESC_P,
+                PrinterLanguage.ESC_POS,
+                PrinterLanguage.ZPL,
                 PrinterLanguage.PWG_RASTER,
                 PrinterLanguage.PCLM,
                 PrinterLanguage.APPLE_URF
+            )
+            PrinterProtocol.BLUETOOTH -> listOf(
+                PrinterLanguage.ESC_POS,
+                PrinterLanguage.ZPL,
+                PrinterLanguage.ESC_P,
+                PrinterLanguage.PCL_5,
+                PrinterLanguage.PDF,
+                PrinterLanguage.PWG_RASTER
             )
         }
 
@@ -199,7 +217,9 @@ class PrintEncoderRegistry(
             PclXlEncoder(),
             PostScriptEncoder(),
             Pcl5Encoder(),
-            EscPEncoder()
+            EscPEncoder(),
+            EscPosEncoder(),
+            ZplEncoder()
         )
     }
 }

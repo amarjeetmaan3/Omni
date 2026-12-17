@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,14 +23,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
@@ -42,6 +48,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,14 +74,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.omniprint.model.BookletPrintConfig
 import com.example.omniprint.model.DiscoveredPrinter
 import com.example.omniprint.model.DuplexMode
 import com.example.omniprint.model.ExecutionPlan
+import com.example.omniprint.model.IdCardPrintConfig
 import com.example.omniprint.model.PageOrientation
+import com.example.omniprint.model.PageRangeParser
+import com.example.omniprint.model.PageScalingMode
 import com.example.omniprint.model.PaperSizeSpec
+import com.example.omniprint.model.PhotoPrintConfig
 import com.example.omniprint.model.PrintColorMode
+import com.example.omniprint.model.PrintLayoutMode
 import com.example.omniprint.model.PrintQuality
 import com.example.omniprint.model.PrintResolutionSpec
+import com.example.omniprint.model.WatermarkConfig
 import com.example.ui.theme.MonoLabelStyle
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -86,23 +100,42 @@ fun PrintStudioScreen(
     executionPlan: ExecutionPlan?,
     onSelectPrinter: (DiscoveredPrinter) -> Unit,
     onPickPdf: () -> Unit,
+    onPickOffice: () -> Unit,
     onPickImage: () -> Unit,
+    onPickIdFront: () -> Unit,
+    onPickIdBack: () -> Unit,
+    onPickWatermarkImage: () -> Unit,
     onGenerateTestSheet: () -> Unit,
     onNavigateToPrinters: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    onToggleThumbnailPage: (Int) -> Unit,
+    onLayoutModeChange: (PrintLayoutMode) -> Unit,
     onPaperSizeChange: (PaperSizeSpec) -> Unit,
+    onCustomPaperSizeChange: (Float?, Float?) -> Unit,
+    onPaperTrayChange: (String?) -> Unit,
+    onPaperTypeChange: (String?) -> Unit,
     onOrientationChange: (PageOrientation) -> Unit,
     onColorModeChange: (PrintColorMode) -> Unit,
     onDuplexChange: (DuplexMode) -> Unit,
     onResolutionChange: (PrintResolutionSpec) -> Unit,
     onQualityChange: (PrintQuality) -> Unit,
+    onScalingModeChange: (PageScalingMode) -> Unit,
+    onCustomScalePercentChange: (Int) -> Unit,
+    onBorderlessChange: (Boolean) -> Unit,
+    onPhotoConfigChange: ((PhotoPrintConfig) -> PhotoPrintConfig) -> Unit,
+    onIdCardConfigChange: ((IdCardPrintConfig) -> IdCardPrintConfig) -> Unit,
+    onBookletConfigChange: ((BookletPrintConfig) -> BookletPrintConfig) -> Unit,
+    onWatermarkConfigChange: ((WatermarkConfig) -> WatermarkConfig) -> Unit,
     onCopiesChange: (Int) -> Unit,
     onPageRangeChange: (String) -> Unit,
     onSubmitPrint: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
     var printerMenuExpanded by remember { mutableStateOf(false) }
+    var useCustomPaper by remember { mutableStateOf(studioState.config.customWidthMm != null) }
+    var customWText by remember { mutableStateOf(studioState.config.customWidthMm?.toInt()?.toString() ?: "100") }
+    var customHText by remember { mutableStateOf(studioState.config.customHeightMm?.toInt()?.toString() ?: "150") }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -112,7 +145,6 @@ fun PrintStudioScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Feedback banner (Success / Error)
             if (studioState.feedbackBanner != null) {
                 item(key = "feedback_banner") {
                     Surface(
@@ -141,9 +173,7 @@ fun PrintStudioScreen(
                                 },
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = onDismissBanner) {
-                                Text("Dismiss")
-                            }
+                            TextButton(onClick = onDismissBanner) { Text("Dismiss") }
                         }
                     }
                 }
@@ -168,18 +198,24 @@ fun PrintStudioScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Target Printer", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
-                                    text = selectedPrinter?.displayName ?: stringResource(R.string.studio_no_printer_selected),
+                                    "Target Printer",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = selectedPrinter?.effectiveName ?: stringResource(R.string.studio_no_printer_selected),
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (selectedPrinter != null) {
                                     Text(
-                                        text = selectedPrinter.primaryAddressLabel(),
+                                        text = "${selectedPrinter.primaryAddressLabel()} • ${selectedPrinter.capabilities.category.label}",
                                         style = MonoLabelStyle,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -188,16 +224,14 @@ fun PrintStudioScreen(
                                     OutlinedButton(
                                         onClick = { printerMenuExpanded = true },
                                         modifier = Modifier.testTag("switch_printer_button")
-                                    ) {
-                                        Text("Switch")
-                                    }
+                                    ) { Text("Switch") }
                                     DropdownMenu(
                                         expanded = printerMenuExpanded,
                                         onDismissRequest = { printerMenuExpanded = false }
                                     ) {
                                         printers.forEach { p ->
                                             DropdownMenuItem(
-                                                text = { Text("${p.displayName} (${p.manufacturer})") },
+                                                text = { Text("${p.effectiveName} (${p.manufacturer})") },
                                                 onClick = {
                                                     printerMenuExpanded = false
                                                     onSelectPrinter(p)
@@ -210,9 +244,7 @@ fun PrintStudioScreen(
                                 FilledTonalButton(
                                     onClick = onNavigateToPrinters,
                                     modifier = Modifier.testTag("find_printer_cta")
-                                ) {
-                                    Text("Find Printer")
-                                }
+                                ) { Text("Find Printer") }
                             }
                         }
 
@@ -259,7 +291,7 @@ fun PrintStudioScreen(
                 }
             }
 
-            // Document Source Picker Bar
+            // Document Source Picker + Print Mode Card
             item(key = "document_picker_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -285,42 +317,75 @@ fun PrintStudioScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = onPickPdf,
-                                modifier = Modifier.testTag("select_pdf_button")
-                            ) {
-                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onPickPdf, modifier = Modifier.testTag("select_pdf_button")) {
+                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.studio_select_pdf))
                             }
-                            FilledTonalButton(
-                                onClick = onPickImage,
-                                modifier = Modifier.testTag("select_image_button")
-                            ) {
-                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            FilledTonalButton(onClick = onPickOffice, modifier = Modifier.testTag("select_office_button")) {
+                                Icon(Icons.Default.InsertDriveFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.studio_select_office))
+                            }
+                            FilledTonalButton(onClick = onPickImage, modifier = Modifier.testTag("select_image_button")) {
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.studio_select_image))
+                            }
+                            FilledTonalButton(onClick = onPickIdFront, modifier = Modifier.testTag("select_id_card_button")) {
+                                Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.studio_select_id_card))
                             }
                             OutlinedButton(
                                 onClick = onGenerateTestSheet,
                                 modifier = Modifier.testTag("generate_calibration_sheet_button")
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.studio_generate_test_sheet))
+                            }
+                        }
+
+                        if (studioState.config.layoutMode == PrintLayoutMode.ID_CARD) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(onClick = onPickIdFront, modifier = Modifier.weight(1f)) {
+                                    Text(if (studioState.idCardFrontUri != null) "Front Loaded ✓" else "Pick ID Front")
+                                }
+                                OutlinedButton(onClick = onPickIdBack, modifier = Modifier.weight(1f)) {
+                                    Text(if (studioState.idCardBackUri != null) "Back Loaded ✓" else "Pick ID Back")
+                                }
+                            }
+                        }
+
+                        Text(stringResource(R.string.opt_layout_mode), style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PrintLayoutMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = studioState.config.layoutMode == mode,
+                                    onClick = { onLayoutModeChange(mode) },
+                                    label = { Text(mode.label) }
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Live Rendered Document Preview
+            // Live Rendered Document Preview + Page Thumbnails Selector
             if (studioState.selectedDocument != null) {
                 item(key = "document_preview") {
+                    val effectivePaper = studioState.config.effectivePaperSize
+                    val effectiveOrient = if (studioState.config.layoutMode == PrintLayoutMode.BOOKLET) {
+                        PageOrientation.LANDSCAPE
+                    } else {
+                        studioState.config.orientation
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -333,10 +398,10 @@ fun PrintStudioScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val ratio = if (studioState.config.orientation == PageOrientation.LANDSCAPE) {
-                                studioState.config.paperSize.heightMils.toFloat() / studioState.config.paperSize.widthMils.toFloat()
+                            val ratio = if (effectiveOrient == PageOrientation.LANDSCAPE) {
+                                effectivePaper.heightMils.toFloat() / effectivePaper.widthMils.toFloat()
                             } else {
-                                studioState.config.paperSize.widthMils.toFloat() / studioState.config.paperSize.heightMils.toFloat()
+                                effectivePaper.widthMils.toFloat() / effectivePaper.heightMils.toFloat()
                             }
                             Surface(
                                 color = Color.White,
@@ -345,11 +410,10 @@ fun PrintStudioScreen(
                                 modifier = Modifier
                                     .widthIn(max = 320.dp)
                                     .fillMaxWidth(0.82f)
-                                    .aspectRatio(ratio.coerceIn(0.6f, 1.6f))
+                                    .aspectRatio(ratio.coerceIn(0.45f, 1.8f))
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    val bmp = studioState.previewBitmap
-                                    if (bmp != null) {
+                                    studioState.previewBitmap?.let { bmp ->
                                         Image(
                                             bitmap = bmp.asImageBitmap(),
                                             contentDescription = stringResource(R.string.cd_document_preview),
@@ -363,9 +427,7 @@ fun PrintStudioScreen(
                                                 .fillMaxSize()
                                                 .background(Color.White.copy(alpha = 0.6f)),
                                             contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                                        }
+                                        ) { CircularProgressIndicator(modifier = Modifier.size(28.dp)) }
                                     }
                                 }
                             }
@@ -379,9 +441,7 @@ fun PrintStudioScreen(
                                         onClick = onPrevPage,
                                         enabled = studioState.previewPageIndex > 0,
                                         modifier = Modifier.testTag("preview_prev_page")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous page")
-                                    }
+                                    ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous page") }
                                     Text(
                                         text = "Page ${studioState.previewPageIndex + 1} of ${studioState.previewTotalPages}",
                                         style = MonoLabelStyle
@@ -390,8 +450,53 @@ fun PrintStudioScreen(
                                         onClick = onNextPage,
                                         enabled = studioState.previewPageIndex + 1 < studioState.previewTotalPages,
                                         modifier = Modifier.testTag("preview_next_page")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next page")
+                                    ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next page") }
+                                }
+                            }
+
+                            if (studioState.pageThumbnails.size > 1) {
+                                val selectedSet = remember(studioState.config.pageRangeInput, studioState.previewTotalPages) {
+                                    runCatching {
+                                        PageRangeParser.parseZeroBased(
+                                            studioState.config.pageRangeInput,
+                                            studioState.previewTotalPages.coerceAtLeast(1)
+                                        ).toSet()
+                                    }.getOrElse { studioState.pageThumbnails.map { it.first }.toSet() }
+                                }
+                                Text(
+                                    "Tap page thumbnails to include/exclude from print",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(studioState.pageThumbnails, key = { it.first }) { (idx, bmp) ->
+                                        val isIncluded = idx in selectedSet
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { onToggleThumbnailPage(idx) }
+                                                .border(
+                                                    width = if (isIncluded) 2.dp else 1.dp,
+                                                    color = if (isIncluded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                )
+                                                .padding(4.dp)
+                                        ) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Page ${idx + 1}",
+                                                modifier = Modifier
+                                                    .width(56.dp)
+                                                    .height(78.dp),
+                                                alpha = if (isIncluded) 1f else 0.35f,
+                                                contentScale = ContentScale.Fit
+                                            )
+                                            Text("P${idx + 1}", style = MonoLabelStyle)
+                                        }
                                     }
                                 }
                             }
@@ -400,17 +505,18 @@ fun PrintStudioScreen(
                 }
             }
 
-            // Capability-Locked Print Options Card
+            // Full Print Options Card
             item(key = "print_options_card") {
                 val caps = selectedPrinter?.capabilities
                 val availablePaperSizes = caps?.paperSizes?.takeIf { it.isNotEmpty() }
-                    ?: listOf(PaperSizeSpec.A4, PaperSizeSpec.LETTER, PaperSizeSpec.LEGAL, PaperSizeSpec.A3)
+                    ?: if (studioState.config.layoutMode == PrintLayoutMode.PHOTO) PaperSizeSpec.PHOTO_SIZES else PaperSizeSpec.STANDARD_SIZES.take(5)
                 val availableColors = caps?.availableColorModes() ?: listOf(PrintColorMode.MONOCHROME, PrintColorMode.COLOR)
                 val availableDuplex = caps?.availableDuplexModes() ?: listOf(DuplexMode.NONE)
                 val availableResolutions = caps?.resolutions?.takeIf { it.isNotEmpty() }
                     ?: listOf(PrintResolutionSpec.DPI_300, PrintResolutionSpec.DPI_600)
-                val availableQualities = caps?.supportedQualities?.takeIf { it.isNotEmpty() }
-                    ?: PrintQuality.entries
+                val availableQualities = caps?.supportedQualities?.takeIf { it.isNotEmpty() } ?: PrintQuality.entries
+                val availableTrays = caps?.mediaSourcesSupported.orEmpty()
+                val availableMediaTypes = caps?.mediaTypesSupported.orEmpty()
                 val maxCopies = caps?.maxCopies?.coerceAtLeast(1) ?: 99
 
                 Card(
@@ -424,13 +530,10 @@ fun PrintStudioScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Column {
-                                Text("Print Options", style = MaterialTheme.typography.titleMedium)
+                                Text("Advanced Print Settings", style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     stringResource(R.string.studio_capabilities_note),
                                     style = MaterialTheme.typography.bodySmall,
@@ -439,18 +542,98 @@ fun PrintStudioScreen(
                             }
                         }
 
-                        // Paper Size
+                        // Paper Size + Custom Size
                         OptionSection(stringResource(R.string.opt_paper_size)) {
                             availablePaperSizes.forEach { size ->
                                 FilterChip(
-                                    selected = studioState.config.paperSize.pwgName == size.pwgName,
-                                    onClick = { onPaperSizeChange(size) },
+                                    selected = !useCustomPaper && studioState.config.paperSize.pwgName == size.pwgName,
+                                    onClick = {
+                                        useCustomPaper = false
+                                        onPaperSizeChange(size)
+                                    },
                                     label = { Text(size.displayName) }
+                                )
+                            }
+                            FilterChip(
+                                selected = useCustomPaper,
+                                onClick = {
+                                    useCustomPaper = !useCustomPaper
+                                    if (useCustomPaper) {
+                                        val w = customWText.toFloatOrNull() ?: 100f
+                                        val h = customHText.toFloatOrNull() ?: 150f
+                                        onCustomPaperSizeChange(w, h)
+                                    } else {
+                                        onCustomPaperSizeChange(null, null)
+                                    }
+                                },
+                                label = { Text("Custom (mm)") }
+                            )
+                        }
+
+                        if (useCustomPaper) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = customWText,
+                                    onValueChange = { txt ->
+                                        customWText = txt.filter { ch -> ch.isDigit() }
+                                        customWText.toFloatOrNull()?.let { w ->
+                                            customHText.toFloatOrNull()?.let { h -> onCustomPaperSizeChange(w, h) }
+                                        }
+                                    },
+                                    label = { Text("Width (mm)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = customHText,
+                                    onValueChange = { txt ->
+                                        customHText = txt.filter { ch -> ch.isDigit() }
+                                        customWText.toFloatOrNull()?.let { w ->
+                                            customHText.toFloatOrNull()?.let { h -> onCustomPaperSizeChange(w, h) }
+                                        }
+                                    },
+                                    label = { Text("Height (mm)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
 
-                        // Orientation
+                        // Paper Tray & Paper Type (when supported or user-configurable)
+                        if (availableTrays.isNotEmpty()) {
+                            OptionSection(stringResource(R.string.opt_paper_tray)) {
+                                FilterChip(
+                                    selected = studioState.config.paperTray == null,
+                                    onClick = { onPaperTrayChange(null) },
+                                    label = { Text("Auto") }
+                                )
+                                availableTrays.forEach { tray ->
+                                    FilterChip(
+                                        selected = studioState.config.paperTray == tray,
+                                        onClick = { onPaperTrayChange(tray) },
+                                        label = { Text(tray) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (availableMediaTypes.isNotEmpty()) {
+                            OptionSection(stringResource(R.string.opt_paper_type)) {
+                                FilterChip(
+                                    selected = studioState.config.paperType == null,
+                                    onClick = { onPaperTypeChange(null) },
+                                    label = { Text("Auto") }
+                                )
+                                availableMediaTypes.take(8).forEach { mType ->
+                                    FilterChip(
+                                        selected = studioState.config.paperType == mType,
+                                        onClick = { onPaperTypeChange(mType) },
+                                        label = { Text(mType) }
+                                    )
+                                }
+                            }
+                        }
+
                         OptionSection(stringResource(R.string.opt_orientation)) {
                             PageOrientation.entries.forEach { orient ->
                                 FilterChip(
@@ -461,7 +644,6 @@ fun PrintStudioScreen(
                             }
                         }
 
-                        // Color Mode (strictly capability-gated)
                         OptionSection(stringResource(R.string.opt_color_mode)) {
                             availableColors.forEach { mode ->
                                 FilterChip(
@@ -472,7 +654,6 @@ fun PrintStudioScreen(
                             }
                         }
 
-                        // Duplex Mode (strictly capability-gated)
                         OptionSection(stringResource(R.string.opt_duplex)) {
                             availableDuplex.forEach { duplex ->
                                 FilterChip(
@@ -483,7 +664,6 @@ fun PrintStudioScreen(
                             }
                         }
 
-                        // Resolution & Quality
                         OptionSection(stringResource(R.string.opt_resolution)) {
                             availableResolutions.forEach { res ->
                                 FilterChip(
@@ -493,6 +673,7 @@ fun PrintStudioScreen(
                                 )
                             }
                         }
+
                         OptionSection("Print Quality") {
                             availableQualities.forEach { q ->
                                 FilterChip(
@@ -503,6 +684,23 @@ fun PrintStudioScreen(
                             }
                         }
 
+                        HorizontalDivider()
+
+                        AdvancedLayoutAndWatermarkSections(
+                            config = studioState.config,
+                            borderlessSupportedByPrinter = caps?.borderlessSupported == true,
+                            onScalingModeChange = onScalingModeChange,
+                            onCustomScalePercentChange = onCustomScalePercentChange,
+                            onBorderlessChange = onBorderlessChange,
+                            onPhotoConfigChange = onPhotoConfigChange,
+                            onIdCardConfigChange = onIdCardConfigChange,
+                            onBookletConfigChange = onBookletConfigChange,
+                            onWatermarkConfigChange = onWatermarkConfigChange,
+                            onPickWatermarkImage = onPickWatermarkImage
+                        )
+
+                        HorizontalDivider()
+
                         // Copies + Page Range
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -510,19 +708,14 @@ fun PrintStudioScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(0.45f)) {
-                                Text(
-                                    "${stringResource(R.string.opt_copies)} (max $maxCopies)",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
+                                Text("${stringResource(R.string.opt_copies)} (max $maxCopies)", style = MaterialTheme.typography.titleSmall)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = { onCopiesChange(studioState.config.copies - 1) },
                                         enabled = studioState.config.copies > 1,
                                         modifier = Modifier.testTag("copies_decrease_button")
-                                    ) {
-                                        Icon(Icons.Default.Remove, contentDescription = "Decrease copies")
-                                    }
+                                    ) { Icon(Icons.Default.Remove, contentDescription = "Decrease copies") }
                                     Text(
                                         text = "${studioState.config.copies}",
                                         style = MaterialTheme.typography.titleMedium,
@@ -532,9 +725,7 @@ fun PrintStudioScreen(
                                         onClick = { onCopiesChange(studioState.config.copies + 1) },
                                         enabled = studioState.config.copies < maxCopies,
                                         modifier = Modifier.testTag("copies_increase_button")
-                                    ) {
-                                        Icon(Icons.Default.Add, contentDescription = "Increase copies")
-                                    }
+                                    ) { Icon(Icons.Default.Add, contentDescription = "Increase copies") }
                                 }
                             }
                             OutlinedTextField(
@@ -552,20 +743,15 @@ fun PrintStudioScreen(
                 }
             }
 
-            // Live Transmission Progress + Primary Submit CTA
             item(key = "submit_bar") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     AnimatedVisibility(visible = studioState.isSubmitting && studioState.activeSubmissionRecord != null) {
-                        val rec = studioState.activeSubmissionRecord
-                        if (rec != null) {
+                        studioState.activeSubmissionRecord?.let { rec ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(rec.status.label, style = MaterialTheme.typography.titleSmall)
                                     Text(rec.statusMessage, style = MonoLabelStyle)
                                     LinearProgressIndicator(
@@ -613,16 +799,10 @@ fun PrintStudioScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OptionSection(
-    title: String,
-    content: @Composable () -> Unit
-) {
+private fun OptionSection(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             content()
         }
     }

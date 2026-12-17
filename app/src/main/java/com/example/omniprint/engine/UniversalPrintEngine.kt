@@ -1,6 +1,7 @@
 package com.example.omniprint.engine
 
 import android.content.Context
+import com.example.omniprint.capability.PrinterCapabilityDetector
 import com.example.omniprint.conversion.DocumentPageRenderer
 import com.example.omniprint.data.PrintJobRepository
 import com.example.omniprint.discovery.PrinterDiscoveryManager
@@ -9,20 +10,23 @@ import com.example.omniprint.model.CapabilityVerificationState
 import com.example.omniprint.model.DiscoveredPrinter
 import com.example.omniprint.model.DuplexMode
 import com.example.omniprint.model.ExecutionPlan
-import com.example.omniprint.model.PaperSizeSpec
+import com.example.omniprint.model.PageOrientation
 import com.example.omniprint.model.PrintColorMode
 import com.example.omniprint.model.PrintDocumentSource
 import com.example.omniprint.model.PrintError
 import com.example.omniprint.model.PrintJobConfig
+import com.example.omniprint.model.PrintJobConfigSerializer
 import com.example.omniprint.model.PrintJobOrigin
 import com.example.omniprint.model.PrintJobRecord
 import com.example.omniprint.model.PrintJobStatus
+import com.example.omniprint.model.PrintLayoutMode
 import com.example.omniprint.model.PrinterCapabilities
 import com.example.omniprint.model.PrinterLanguage
 import com.example.omniprint.model.PrinterProtocol
 import com.example.omniprint.transport.IppTransport
 import com.example.omniprint.transport.PrintTransport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -35,7 +39,9 @@ data class PrintSubmissionRequest(
     val printerId: String,
     val config: PrintJobConfig,
     val origin: PrintJobOrigin,
-    val externalJobId: String? = null
+    val externalJobId: String? = null,
+    val retryCount: Int = 0,
+    val priority: Int = 0
 )
 
 data class PrintExecutionOutcome(
@@ -53,7 +59,8 @@ data class PrintExecutionOutcome(
  *  1. Real printer capability verification before protocol/PDL selection.
  *  2. Automatic encoder + protocol selection strictly from verified printer capabilities.
  *  3. Zero-conversion PDF direct passthrough whenever supported and possible.
- *  4. Accurate job lifecycle tracking, cancellation, and error reporting.
+ *  4. Full layout compositing (Booklet, ID Card, Photo, Custom Scaling, Watermark).
+ *  5. Accurate job lifecycle tracking, pause/resume, priority, cancellation, and retry persistence.
  */
 class UniversalPrintEngine(
     private val context: Context,
@@ -61,15 +68,14 @@ class UniversalPrintEngine(
     private val encoderRegistry: PrintEncoderRegistry,
     private val documentRenderer: DocumentPageRenderer,
     private val transports: List<PrintTransport>,
-    private val jobRepository: PrintJobRepository
+    private val jobRepository: PrintJobRepository,
+    private val capabilityDetector: PrinterCapabilityDetector? = null
 ) {
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val retryInFlight = ConcurrentHashMap.newKeySet<String>()
     private val activeRemoteJobs = ConcurrentHashMap<String, Triple<DiscoveredPrinter, PrinterProtocol, Int>>()
 
-    /**
-     * Computes the exact protocol + PDL encoder plan for a printer using ONLY verified capabilities.
-     * Returns null if capabilities are not verified or no supported format matches a registered encoder.
-     */
     fun planExecution(
         printer: DiscoveredPrinter,
         sourceIsNativePdf: Boolean = true,
@@ -82,10 +88,6 @@ class UniversalPrintEngine(
         allPagesSelected = allPagesSelected
     )
 
-    /**
-     * Clamps/sanitizes a PrintJobConfig against real verified capabilities so we never
-     * send unsupported duplex, color, resolution, or copy count requests.
-     */
     fun sanitizeConfigForCapabilities(
         config: PrintJobConfig,
         caps: PrinterCapabilities
@@ -97,7 +99,9 @@ class UniversalPrintEngine(
     ): PrintExecutionOutcome = withContext(Dispatchers.IO) {
         val jobId = request.externalJobId ?: UUID.randomUUID().toString()
         val cancelFlag = AtomicBoolean(false)
+        val pauseFlag = AtomicBoolean(false)
         cancelFlags[jobId] = cancelFlag
+        pauseFlags[jobId] = pauseFlag
 
         var printer = discoveryManager.getPrinter(request.printerId)
             ?: return@withContext failImmediately(
@@ -108,20 +112,27 @@ class UniversalPrintEngine(
                 onStatusUpdate = onStatusUpdate
             )
 
+        val serializedConfig = PrintJobConfigSerializer.toJson(request.config)
         var record = PrintJobRecord(
             id = jobId,
             documentName = request.document.displayName,
             printerId = printer.id,
-            printerName = printer.displayName,
+            printerName = printer.effectiveName,
             origin = request.origin,
             status = PrintJobStatus.QUEUED,
             copies = request.config.copies,
+            retryCount = request.retryCount,
+            priority = request.priority,
+            savedConfigSerialized = serializedConfig,
             statusMessage = "Queued in OmniPrint Universal Engine"
         )
         persistAndNotify(record, onStatusUpdate)
 
         var spoolFile: File? = null
         try {
+            // Check pause gate before heavy work
+            waitIfPaused(jobId, pauseFlag, cancelFlag, record, onStatusUpdate)
+
             // Step 1: Ensure real printer capabilities are verified
             if (printer.capabilities.verificationState != CapabilityVerificationState.VERIFIED ||
                 printer.capabilities.supportedLanguages.isEmpty()
@@ -129,7 +140,7 @@ class UniversalPrintEngine(
                 record = record.copy(
                     status = PrintJobStatus.DETECTING_CAPABILITIES,
                     progress = 0.08f,
-                    statusMessage = "Querying real capabilities from ${printer.displayName}…",
+                    statusMessage = "Querying real capabilities from ${printer.effectiveName}…",
                     updatedAtMs = System.currentTimeMillis()
                 )
                 persistAndNotify(record, onStatusUpdate)
@@ -139,49 +150,82 @@ class UniversalPrintEngine(
             }
 
             if (cancelFlag.get()) throw PrintError.Cancelled()
+            waitIfPaused(jobId, pauseFlag, cancelFlag, record, onStatusUpdate)
 
             val caps = printer.capabilities
             if (caps.supportedLanguages.isEmpty()) {
                 throw PrintError.CapabilitiesUnavailable(
-                    printer.displayName,
+                    printer.effectiveName,
                     caps.diagnosticNotes.lastOrNull()
                         ?: "Printer did not report any supported document formats."
                 )
             }
 
-            // Step 2: Prepare document & validate page range
-            val sanitizedConfig = sanitizeConfigForCapabilities(request.config, caps)
-            val preparedDoc = documentRenderer.prepareDocument(request.document, sanitizedConfig)
-
-            preparedDoc.use { doc ->
-                val selectedPages = try {
-                    documentRenderer.selectedPageIndices(doc, sanitizedConfig)
-                } catch (e: IllegalArgumentException) {
-                    throw PrintError.DocumentReadError(e.message ?: "Invalid page range.")
+            // Step 2: Prepare document, validate page range, and archive copy for Failed Print Retry
+            var sanitizedConfig = sanitizeConfigForCapabilities(request.config, caps)
+            if (sanitizedConfig.layoutMode == PrintLayoutMode.BOOKLET) {
+                val bookletDuplex = when {
+                    sanitizedConfig.bookletConfig.duplexFlipShortEdge && caps.supportsDuplexShortEdge -> DuplexMode.SHORT_EDGE
+                    caps.supportsDuplexLongEdge -> DuplexMode.LONG_EDGE
+                    else -> sanitizedConfig.duplexMode
                 }
-                if (selectedPages.isEmpty()) {
-                    throw PrintError.DocumentReadError("No pages matched the selected page range.")
-                }
+                sanitizedConfig = sanitizedConfig.copy(
+                    orientation = PageOrientation.LANDSCAPE,
+                    duplexMode = bookletDuplex
+                )
+            }
 
+            val baseDoc = documentRenderer.prepareDocument(request.document, sanitizedConfig)
+            val rawPages = try {
+                documentRenderer.selectedPageIndices(baseDoc, sanitizedConfig)
+            } catch (e: IllegalArgumentException) {
+                baseDoc.close()
+                throw PrintError.DocumentReadError(e.message ?: "Invalid page range.")
+            }
+            if (rawPages.isEmpty()) {
+                baseDoc.close()
+                throw PrintError.DocumentReadError("No pages matched the selected page range.")
+            }
+
+            val (effectiveDoc, effectivePages) = documentRenderer.applyLayoutCompositionIfNeeded(
+                source = request.document,
+                prepared = baseDoc,
+                selectedPages = rawPages,
+                config = sanitizedConfig
+            )
+
+            // Archive prepared document to filesDir for reliable Failed Print Retry
+            val archiveExt = if (effectiveDoc.isNativePdf) "pdf" else "png"
+            val archiveFile = File(context.filesDir, "job_archive/$jobId.$archiveExt")
+            val archived = effectiveDoc.saveArchiveCopy(archiveFile)
+            if (archived) {
+                record = record.copy(
+                    savedDocPath = archiveFile.absolutePath,
+                    savedDocType = if (effectiveDoc.isNativePdf) "PDF" else "IMG",
+                    savedConfigSerialized = PrintJobConfigSerializer.toJson(sanitizedConfig)
+                )
+            }
+
+            effectiveDoc.use { doc ->
                 // Step 3: Negotiate optimal protocol & encoder strictly from verified capabilities
-                val allPages = selectedPages.size == doc.pageCount &&
-                    selectedPages.indices.all { selectedPages[it] == it }
+                val allPages = effectivePages.size == doc.pageCount &&
+                    effectivePages.indices.all { effectivePages[it] == it }
                 val plan = planExecution(printer, doc.isNativePdf, allPages)
                     ?: throw PrintError.UnsupportedFormat(
-                        printer.displayName,
+                        printer.effectiveName,
                         caps.supportedMimeTypes.joinToString(", ").ifBlank { "none detected" }
                     )
 
                 val encoder = encoderRegistry.getEncoder(plan.language)
-                    ?: throw PrintError.UnsupportedFormat(printer.displayName, plan.language.displayName)
+                    ?: throw PrintError.UnsupportedFormat(printer.effectiveName, plan.language.displayName)
                 val transport = transports.firstOrNull { plan.protocol in it.supportedProtocols }
-                    ?: throw PrintError.ProtocolNegotiationFailed(printer.displayName, "No transport for ${plan.protocol}")
+                    ?: throw PrintError.ProtocolNegotiationFailed(printer.effectiveName, "No transport for ${plan.protocol}")
 
                 record = record.copy(
                     status = PrintJobStatus.ENCODING,
                     selectedProtocol = plan.protocol,
                     selectedLanguage = plan.language,
-                    totalPages = selectedPages.size,
+                    totalPages = effectivePages.size,
                     copies = sanitizedConfig.copies,
                     progress = 0.15f,
                     statusMessage = plan.reason,
@@ -189,8 +233,10 @@ class UniversalPrintEngine(
                 )
                 persistAndNotify(record, onStatusUpdate)
 
+                waitIfPaused(jobId, pauseFlag, cancelFlag, record, onStatusUpdate)
+
                 // Step 4: Convert only when necessary; stream directly on PDF passthrough
-                val payloadToSend: File = if (encoder.supportsDirectPassthrough(doc, selectedPages) && doc.rawPdfFile != null) {
+                val payloadToSend: File = if (encoder.supportsDirectPassthrough(doc, effectivePages) && doc.rawPdfFile != null) {
                     doc.rawPdfFile
                 } else {
                     val tempSpool = File.createTempFile("omniprint_spool_", ".bin", context.cacheDir)
@@ -198,7 +244,7 @@ class UniversalPrintEngine(
                     FileOutputStream(tempSpool).use { out ->
                         encoder.encode(
                             document = doc,
-                            selectedPages = selectedPages,
+                            selectedPages = effectivePages,
                             config = sanitizedConfig,
                             capabilities = caps,
                             output = out,
@@ -217,6 +263,7 @@ class UniversalPrintEngine(
                 }
 
                 if (cancelFlag.get()) throw PrintError.Cancelled()
+                waitIfPaused(jobId, pauseFlag, cancelFlag, record, onStatusUpdate)
 
                 val totalBytes = payloadToSend.length()
                 record = record.copy(
@@ -250,16 +297,20 @@ class UniversalPrintEngine(
                     }
                 )
 
+                var remoteStateStr: String? = null
                 if (transportResult.remoteJobId != null) {
                     activeRemoteJobs[jobId] = Triple(printer, plan.protocol, transportResult.remoteJobId)
+                    remoteStateStr = capabilityDetector?.queryRemoteJobStatus(printer, plan.protocol, transportResult.remoteJobId)
                 }
 
                 record = record.copy(
                     status = PrintJobStatus.COMPLETED,
                     remoteJobId = transportResult.remoteJobId,
+                    remoteJobState = remoteStateStr,
                     bytesTransferred = transportResult.bytesTransferred,
                     totalBytes = totalBytes,
                     progress = 1f,
+                    isPaused = false,
                     statusMessage = transportResult.detailMessage,
                     errorMessage = null,
                     updatedAtMs = System.currentTimeMillis()
@@ -270,6 +321,7 @@ class UniversalPrintEngine(
         } catch (e: PrintError.Cancelled) {
             record = record.copy(
                 status = PrintJobStatus.CANCELLED,
+                isPaused = false,
                 statusMessage = "Job cancelled by user",
                 errorMessage = null,
                 updatedAtMs = System.currentTimeMillis()
@@ -279,6 +331,7 @@ class UniversalPrintEngine(
         } catch (e: PrintError) {
             record = record.copy(
                 status = PrintJobStatus.FAILED,
+                isPaused = false,
                 statusMessage = "Print failed",
                 errorMessage = buildString {
                     append(e.userMessage)
@@ -295,6 +348,7 @@ class UniversalPrintEngine(
             )
             record = record.copy(
                 status = PrintJobStatus.FAILED,
+                isPaused = false,
                 statusMessage = "Unexpected error",
                 errorMessage = wrapped.userMessage + " (${e.message})",
                 updatedAtMs = System.currentTimeMillis()
@@ -303,21 +357,150 @@ class UniversalPrintEngine(
             PrintExecutionOutcome(record, success = false, error = wrapped)
         } finally {
             cancelFlags.remove(jobId)
-            try {
-                spoolFile?.delete()
-            } catch (_: Exception) {
+            pauseFlags.remove(jobId)
+            runCatching { spoolFile?.delete() }
+        }
+    }
+
+    suspend fun pauseJob(jobId: String) {
+        pauseFlags[jobId]?.set(true)
+        val existing = jobRepository.getOnce(jobId)
+        val remote = activeRemoteJobs[jobId]
+        if (remote != null) {
+            val (printer, protocol, remoteId) = remote
+            transports.filterIsInstance<IppTransport>().firstOrNull()?.holdRemoteJob(printer, protocol, remoteId)
+        }
+        if (existing != null && !existing.status.isTerminal) {
+            jobRepository.upsertJob(
+                existing.copy(
+                    status = PrintJobStatus.PAUSED,
+                    isPaused = true,
+                    statusMessage = "Paused in print queue",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun resumeJob(jobId: String) {
+        pauseFlags[jobId]?.set(false)
+        val existing = jobRepository.getOnce(jobId) ?: return
+        val remote = activeRemoteJobs[jobId]
+        if (remote != null) {
+            val (printer, protocol, remoteId) = remote
+            transports.filterIsInstance<IppTransport>().firstOrNull()?.releaseRemoteJob(printer, protocol, remoteId)
+        }
+        if (existing.isPaused) {
+            jobRepository.upsertJob(
+                existing.copy(
+                    status = PrintJobStatus.QUEUED,
+                    isPaused = false,
+                    statusMessage = "Resumed",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun bumpJobPriority(jobId: String, delta: Int) {
+        val existing = jobRepository.getOnce(jobId) ?: return
+        jobRepository.updatePriority(jobId, (existing.priority + delta).coerceIn(0, 100))
+    }
+
+    suspend fun refreshRemoteJobState(jobId: String) {
+        val existing = jobRepository.getOnce(jobId) ?: return
+        val remoteId = existing.remoteJobId ?: return
+        val printer = discoveryManager.getPrinter(existing.printerId) ?: return
+        val proto = existing.selectedProtocol ?: return
+        val state = capabilityDetector?.queryRemoteJobStatus(printer, proto, remoteId) ?: return
+        jobRepository.updateRemoteState(jobId, state)
+    }
+
+    suspend fun retryFailedJob(
+        jobId: String,
+        onStatusUpdate: ((PrintJobRecord) -> Unit)? = null
+    ): PrintExecutionOutcome? = withContext(Dispatchers.IO) {
+        if (!retryInFlight.add(jobId)) return@withContext null
+        try {
+            val existing = jobRepository.getOnce(jobId) ?: return@withContext null
+            if (existing.status != PrintJobStatus.FAILED && existing.status != PrintJobStatus.CANCELLED) {
+                return@withContext null
             }
+            val archivePath = existing.savedDocPath ?: return@withContext null
+            val archiveFile = File(archivePath)
+            if (!archiveFile.exists()) {
+                jobRepository.upsertJob(
+                    existing.copy(
+                        errorMessage = "Archived job document expired; please select the document in Print Studio to reprint.",
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                return@withContext null
+            }
+            val config = PrintJobConfigSerializer.fromJson(existing.savedConfigSerialized) ?: PrintJobConfig()
+            val isPdf = existing.savedDocType == "PDF"
+            submitJob(
+                request = PrintSubmissionRequest(
+                    document = PrintDocumentSource.LocalFile(
+                        file = archiveFile,
+                        isPdf = isPdf,
+                        displayName = existing.documentName
+                    ),
+                    printerId = existing.printerId,
+                    config = config,
+                    origin = existing.origin,
+                    externalJobId = existing.id,
+                    retryCount = existing.retryCount + 1,
+                    priority = existing.priority
+                ),
+                onStatusUpdate = onStatusUpdate
+            )
+        } finally {
+            retryInFlight.remove(jobId)
         }
     }
 
     suspend fun cancelJob(jobId: String) {
         cancelFlags[jobId]?.set(true)
+        pauseFlags[jobId]?.set(false)
         val remote = activeRemoteJobs.remove(jobId)
         if (remote != null) {
             val (printer, protocol, remoteId) = remote
             val ippTransport = transports.filterIsInstance<IppTransport>().firstOrNull()
             ippTransport?.cancelRemoteJob(printer, protocol, remoteId)
         }
+    }
+
+    private suspend fun waitIfPaused(
+        jobId: String,
+        pauseFlag: AtomicBoolean,
+        cancelFlag: AtomicBoolean,
+        lastRecord: PrintJobRecord,
+        onStatusUpdate: ((PrintJobRecord) -> Unit)?
+    ) {
+        if (!pauseFlag.get()) return
+        persistAndNotify(
+            lastRecord.copy(
+                status = PrintJobStatus.PAUSED,
+                isPaused = true,
+                statusMessage = "Paused in queue",
+                updatedAtMs = System.currentTimeMillis()
+            ),
+            onStatusUpdate
+        )
+        while (pauseFlag.get()) {
+            if (cancelFlag.get()) throw PrintError.Cancelled()
+            delay(300L)
+        }
+        persistAndNotify(
+            lastRecord.copy(
+                status = PrintJobStatus.QUEUED,
+                isPaused = false,
+                statusMessage = "Resuming…",
+                updatedAtMs = System.currentTimeMillis()
+            ),
+            onStatusUpdate
+        )
     }
 
     private suspend fun failImmediately(
@@ -334,6 +517,8 @@ class UniversalPrintEngine(
             printerName = printerName,
             origin = request.origin,
             status = PrintJobStatus.FAILED,
+            retryCount = request.retryCount,
+            priority = request.priority,
             statusMessage = "Print failed",
             errorMessage = error.userMessage
         )
@@ -385,7 +570,10 @@ class UniversalPrintEngine(
             config: PrintJobConfig,
             caps: PrinterCapabilities
         ): PrintJobConfig {
-            val validPaper = if (caps.paperSizes.isNotEmpty() && caps.paperSizes.none { it.pwgName == config.paperSize.pwgName }) {
+            val validPaper = if (config.customWidthMm == null &&
+                caps.paperSizes.isNotEmpty() &&
+                caps.paperSizes.none { it.pwgName == config.paperSize.pwgName }
+            ) {
                 caps.defaultPaperSize ?: caps.paperSizes.first()
             } else {
                 config.paperSize

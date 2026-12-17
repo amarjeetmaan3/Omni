@@ -4,22 +4,27 @@
 
     <!-- Navigation -->
     <string name="nav_printers">Printers</string>
-    <string name="nav_studio">Print Studio</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_scan">Scan</string>
+    <string name="nav_cloud">Cloud</string>
     <string name="nav_jobs">Jobs</string>
 
     <!-- Printers Screen -->
-    <string name="printers_title">Network &amp; USB Printers</string>
-    <string name="printers_subtitle">mDNS · IPP/IPPS · RAW 9100 · LPD · USB</string>
+    <string name="printers_title">Network, Wireless &amp; USB Printers</string>
+    <string name="printers_subtitle">mDNS · IPP/IPPS · Wi-Fi Direct · Bluetooth · NFC · USB</string>
     <string name="action_scan_now">Scan Network</string>
     <string name="action_scanning">Scanning…</string>
     <string name="action_add_manual">Add by IP</string>
+    <string name="action_wireless_pairing">Wireless &amp; NFC</string>
     <string name="action_system_print_settings">System Print Service</string>
     <string name="action_verify_capabilities">Re-verify</string>
     <string name="action_set_preferred">Set Preferred</string>
     <string name="action_print_test_page">Print Test Sheet</string>
     <string name="action_remove_printer">Remove Printer</string>
+    <string name="action_rename_printer">Rename</string>
+    <string name="action_run_diagnostics">Diagnostics</string>
     <string name="empty_printers_title">No Office Printers Detected Yet</string>
-    <string name="empty_printers_body">Connect to your office Wi-Fi or Ethernet subnet to auto-discover IPP, IPPS, Mopria, JetDirect (9100), and LPD printers, connect a USB printer, or add one by IP address.</string>
+    <string name="empty_printers_body">Connect to Wi-Fi or Ethernet to auto-discover IPP, IPPS, Mopria, JetDirect (9100), and LPD printers, pair via Wi-Fi Direct, Bluetooth, or NFC, plug in USB OTG, or add a printer by IP address.</string>
     <string name="system_service_card_title">Android System Print Service</string>
     <string name="system_service_card_desc">Print directly from Chrome, Docs, Gmail, Gallery, or any app using OmniPrint in Android Settings.</string>
     <string name="system_service_open_settings">Open Settings</string>
@@ -29,42 +34,93 @@
     <string name="manual_host_label">IP Address or Hostname</string>
     <string name="manual_host_placeholder">e.g. 192.168.1.50 or printer.local</string>
     <string name="manual_port_label">Port (Optional)</string>
-    <string name="manual_port_placeholder">Auto-probe 631, 9100, 515</string>
+    <string name="manual_port_placeholder">Auto-probe 631, 443, 9100, 515</string>
     <string name="manual_queue_label">IPP Resource Path / LPD Queue</string>
     <string name="manual_queue_placeholder">ipp/print or lp</string>
+    <string name="manual_protocol_label">Preferred Protocol</string>
     <string name="manual_probe_action">Probe &amp; Verify</string>
     <string name="manual_probing">Probing ports &amp; capabilities…</string>
     <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+
+    <!-- Rename & Diagnostics -->
+    <string name="rename_dialog_title">Rename Saved Printer</string>
+    <string name="rename_label">Custom Printer Name</string>
+    <string name="rename_placeholder">Leave blank to use model name</string>
+    <string name="diagnostics_title">Printer Diagnostics</string>
+    <string name="diagnostics_running">Running live connectivity, TLS, PDL &amp; status checks…</string>
+    <string name="diagnostics_share">Share Report</string>
+    <string name="diagnostics_trust_cert">Trust LAN TLS Certificate</string>
+
+    <!-- Printer Sharing -->
+    <string name="sharing_card_title">Local Network Printer Sharing</string>
+    <string name="sharing_card_desc">Share a connected printer over LAN IPP with PIN-protected access control.</string>
+    <string name="sharing_require_pin">Require 6-Digit PIN</string>
+    <string name="sharing_regenerate_pin">New PIN</string>
+
+    <!-- Wireless & NFC -->
+    <string name="wireless_sheet_title">Wi-Fi Direct, Bluetooth &amp; NFC</string>
+    <string name="wifi_direct_section">Wi-Fi Direct (Router-Less)</string>
+    <string name="bluetooth_section">Bluetooth Printers (Classic SPP)</string>
+    <string name="nfc_section">NFC Tap-to-Pair</string>
 
     <!-- Print Studio -->
     <string name="studio_title">Print Studio</string>
-    <string name="studio_select_pdf">Select PDF</string>
-    <string name="studio_select_image">Select Image</string>
-    <string name="studio_generate_test_sheet">Test Calibration Sheet</string>
+    <string name="studio_select_pdf">PDF</string>
+    <string name="studio_select_office">Office Doc</string>
+    <string name="studio_select_image">Photo</string>
+    <string name="studio_select_id_card">ID Card</string>
+    <string name="studio_generate_test_sheet">Test Sheet</string>
     <string name="studio_no_document_title">Choose a Document to Print</string>
-    <string name="studio_no_document_body">Load a PDF document, pick a photo via Android Photo Picker, or generate a multi-language calibration sheet to test your printer.</string>
+    <string name="studio_no_document_body">Load a PDF, Word/Excel/PowerPoint/Text file, Photo, Dual-Side ID Card, or generate a printer calibration sheet.</string>
     <string name="studio_no_printer_selected">No printer selected. Discover or add a printer first.</string>
     <string name="studio_print_now">Send Print Job</string>
     <string name="studio_printing">Submitting…</string>
-    <string name="studio_engine_plan">Engine Selection Plan</string>
-    <string name="studio_capabilities_note">Only options verified on the selected printer are enabled.</string>
+    <string name="studio_capabilities_note">Options adjust automatically to verified printer capabilities.</string>
 
     <!-- Print Options -->
+    <string name="opt_layout_mode">Print Mode</string>
     <string name="opt_paper_size">Paper Size</string>
+    <string name="opt_paper_tray">Paper Tray (Source)</string>
+    <string name="opt_paper_type">Paper Type (Media)</string>
     <string name="opt_orientation">Orientation</string>
     <string name="opt_color_mode">Color Mode</string>
     <string name="opt_duplex">Two-Sided (Duplex)</string>
     <string name="opt_resolution">Resolution &amp; Quality</string>
+    <string name="opt_scaling">Page Scaling</string>
+    <string name="opt_watermark">Watermark Overlay</string>
     <string name="opt_copies">Copies</string>
     <string name="opt_page_range">Page Range</string>
     <string name="opt_page_range_hint">All, or e.g. 1-3, 5</string>
 
+    <!-- Scanner Screen -->
+    <string name="scanner_title">MFP Document Scanner</string>
+    <string name="scanner_subtitle">eSCL / AirScan Network Scanning</string>
+    <string name="scanner_detect">Detect Scanner</string>
+    <string name="scanner_scan_now">Scan Document</string>
+    <string name="scanner_scanning">Scanning from MFP…</string>
+    <string name="scanner_save_device">Save to Device</string>
+    <string name="scanner_print_copy">Send to Print Studio</string>
+
+    <!-- Cloud Screen -->
+    <string name="cloud_title">Encrypted Cloud Printing</string>
+    <string name="cloud_subtitle">Remote HTTPS Relay · KeyStore Auth · AES-256-GCM</string>
+    <string name="cloud_add_relay">Connect Cloud Relay</string>
+    <string name="cloud_encrypt_toggle">End-to-End Encrypt Payloads (AES-256-GCM)</string>
+    <string name="cloud_badge">CLOUD REMOTE</string>
+    <string name="local_badge">LOCAL PRINTER</string>
+
     <!-- Jobs Screen -->
     <string name="jobs_title">Print Queue &amp; History</string>
     <string name="jobs_empty_title">No Print Jobs Recorded</string>
-    <string name="jobs_empty_body">Jobs sent from OmniPrint or from other Android apps through the System Print Service will appear here with real-time transport status.</string>
+    <string name="jobs_empty_body">Jobs sent from OmniPrint or from other Android apps through the System Print Service will appear here with queue controls and retry.</string>
     <string name="action_clear_completed">Clear Finished</string>
-    <string name="action_cancel_job">Cancel Job</string>
+    <string name="action_cancel_job">Cancel</string>
+    <string name="action_pause_job">Pause</string>
+    <string name="action_resume_job">Resume</string>
+    <string name="action_retry_job">Retry</string>
+    <string name="action_priority_up">Prioritize</string>
     <string name="origin_standalone">Standalone App</string>
     <string name="origin_system_service">System Print Service</string>
 
@@ -72,6 +128,7 @@
     <string name="cd_hero_banner">Connected office print studio blueprint banner</string>
     <string name="cd_empty_printers">Office printer discovery radar illustration</string>
     <string name="cd_document_preview">Rendered print document page preview</string>
+    <string name="cd_scan_preview">Scanned document preview</string>
     <string name="cd_printer_icon">Printer device icon</string>
     <string name="cd_verified_badge">Verified printer capabilities</string>
     <string name="cd_usb_badge">USB printer connection</string>
